@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       quarter:
-        description: "Quarter to fetch"
+        description: "Quarter to fetch (Q2FY27, or Q4FY26 for the back-quarter)"
         default: "Q2FY27"
       limit:
         description: "How many companies (0 = all)"

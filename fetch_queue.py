@@ -1,7 +1,7 @@
 """Fetch one quarter's concall transcripts for the tracking list into a reading queue.
 
-QUARTER=Q2FY27 (default). The Q1FY27 queue is final and is not touched.
-Add a CONFIG entry to run a later quarter.
+QUARTER=Q2FY27 (default) or Q4FY26 (back-quarter). The Q1FY27 queue is final and is not touched.
+Add a CONFIG entry in qcheck.py to run another quarter.
 
 Reads  data/value_chain_leaders.csv  (companies to read)
        data/manifest.csv             (every transcript link, from list_transcripts.py)
@@ -39,13 +39,15 @@ if QUARTER not in CONFIGS:
     raise SystemExit(f"No config for {QUARTER}; the Q1FY27 queue is final.")
 CONFIG = CONFIGS[QUARTER]
 
-ANNUAL_ONLY = {"WEALTH"}                 # Wealth First: annual (Q4) call only
+# Wealth First: annual (Q4) call only, so it is skipped in every quarter except Q4
+ANNUAL_ONLY = set() if CONFIG.get("annual_call") else {"WEALTH"}
+HAS_BASELINE = CONFIG.get("baseline", True)   # Q4FY26 is the earliest quarter: nothing to put on top
 # Companies confirmed by Gaurav to have held no call this quarter (data/no_call.csv: code,quarter,note)
 NO_CALL = {r["code"].strip() for r in csv.DictReader(open("data/no_call.csv", encoding="utf-8"))
            if r["quarter"].strip() == QUARTER} if os.path.exists("data/no_call.csv") else set()
 JOINT_CALL = {"BHARTIHEXA": "BHARTIARTL"}  # Hexacom notes come from Airtel's call
 BASELINE_MARK = "=== Q1 FY27 BASELINE"
-TRANSCRIPT_MARK = f"=== {QUARTER[:2]} FY27 TRANSCRIPT ==="
+TRANSCRIPT_MARK = f"=== {CONFIG['label']} TRANSCRIPT ==="
 BASELINE_SECTIONS = ("Verdict", "Promises to track", "Scores")
 
 GOOD = {"saved", "saved_weak_match", "saved_joint", "already_done", "manual_kept", "annual_only",
@@ -99,6 +101,8 @@ if os.path.exists("data/q2_checklist.csv"):
 
 
 def baseline(code):
+    if not HAS_BASELINE:
+        return ""
     lines = [f"{BASELINE_MARK} (from records/Q1FY27; mark each promise kept / partly / missed) ==="]
     path = records.get(code)
     if path:
@@ -125,6 +129,8 @@ def header(c, call_month, source, note=""):
 
 
 def add_baseline_to_manual(path, code):
+    if not HAS_BASELINE:
+        return
     text = open(path, encoding="utf-8").read()
     if BASELINE_MARK in text:
         return
@@ -147,7 +153,9 @@ if os.path.exists(f"{OUT}/_audio_log.csv"):
                  if r["status"] != "saved_audio"}
 
 # ---------- candidate calls per company ----------
-used_q1 = {source_of(p) for p in glob.glob("data/queue/Q1FY27/*.txt")}
+# Links already used for another quarter's queue are never picked again
+used_q1 = {source_of(p) for p in glob.glob("data/queue/*/*.txt")
+           if os.path.dirname(p) != OUT}
 
 cands, audio_links = {}, {}
 for row in csv.DictReader(open(MANIFEST, encoding="utf-8")):

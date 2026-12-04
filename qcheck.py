@@ -1,6 +1,6 @@
 """Quarter check shared by the PDF fetch (fetch_queue.py) and the audio fetch (transcribe_audio.py).
 
-A real Q2 call names Q2/H1 FY27 more often than Q1 FY27. Q1 calls also say "Q2 FY27"
+A real Q2 call names Q2/H1 FY27 more often than Q1 FY27 (Q4 FY26: Q4 FY26 more often than Q3 FY26). Q1 calls also say "Q2 FY27"
 (guidance), so a single mention is not enough: tested on the 468 Q1 transcripts,
 "any mention" wrongly passed 83 of them, "Q2 mentions > Q1 mentions" passed 1.
 """
@@ -26,13 +26,63 @@ CY_RE = re.compile(r"Q3\s*(CY|C\.Y\.)?\s*'?(20)?26\b|Q3 (of )?(CY|calendar year 
 WEAK_THIS = re.compile(r"\b(Q2|H1|second quarter|first half|september quarter|sept?(ember)?[- ]quarter)\b", re.I)
 WEAK_PREV = re.compile(r"\b(Q1|first quarter|june quarter)\b", re.I)
 
+# ---------- Q4 FY26 (Jan-Mar 2026; calls Apr-Jun 2026) ----------
+# A real Q4 call names Q4 FY26 / the year ended 31 Mar 2026 more often than Q3 FY26.
+Q4_RE = re.compile(r"Q4\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|H2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|"
+                   r"(fourth|4th) quarter (and (the )?(full|financial|fiscal) year )?(of |for )?(the )?"
+                   r"(fiscal|financial year|FY)\s*'?(20)?(26|2025-26)\b|"
+                   r"(quarter|year|twelve months|financial year) (and (the )?(financial |full |fiscal )?year )?"
+                   r"ended (on )?(31(st)? march,? 2026|march 31(st)?,? 2026)|"
+                   r"Q4 (of )?(FY ?)?2025-26|Q4\s*(FY)?\s*2026\b(?!-)|Q4'26|"
+                   r"(full|financial|fiscal) year (20)?26\b|FY ?'?(20)?26 (results|performance)", re.I)
+Q3FY26_RE = re.compile(r"Q3\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|9M\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|"
+                       r"(third|3rd) quarter (of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(26|2025-26)\b|"
+                       r"(quarter|nine months) ended (on )?(31(st)? dec(ember)?,? 2025|dec(ember)?\.? 31(st)?,? 2025)|"
+                       r"Q3 (of )?(FY ?)?2025-26|Q3'26", re.I)
+# Calendar-year reporters: Jan-Mar 2026 is their Q1 CY26.
+CY_Q1_RE = re.compile(r"Q1\s*(CY|C\.Y\.)\s*'?(20)?26\b|Q1 (of )?(CY|calendar year )(20)?26\b|"
+                      r"Q1 2026\b(?!-)|first quarter (of )?(20|CY ?|calendar year ?)26\b", re.I)
+WEAK_THIS_Q4 = re.compile(r"\b(Q4|H2|fourth quarter|second half|march quarter|full[- ]year)\b", re.I)
+# Later calls (Q1/Q2 FY27) also quote Q4 FY26 for comparison, so their own quarter counts against too.
+WEAK_PREV_Q4 = re.compile(r"\b(Q3|9M|third quarter|nine months|december quarter|"
+                          r"Q1|Q2|H1|first quarter|second quarter|june quarter|september quarter)\b", re.I)
+# AGM transcripts (some in June) talk about FY26 all through: reject when the title says AGM
+# and does not say earnings/results call.
+AGM_RE = re.compile(r"annual general meeting|\bAGM\b", re.I)
+CALL_RE = re.compile(r"earnings|results?\s+(conference\s+)?call|conference call|concall", re.I)
+
+# Audio: spoken forms Whisper writes that the PDF patterns miss ("Q2 of FY27", "first half of FY27")
+FYS = r"(FY|F ?by|F5|AY|F\.Y\.|F Y|fiscal( year)?|financial year)"     # how Whisper writes "FY"
+
 CONFIGS = {
     # Every Oct-Dec call must pass the Q2 check (Oct-Nov also hold investor meets).
     # "Not read" = the 11 names with no Q1 call: try again for a first baseline.
     # results_col = the Screener quarterly-results column used by the audio number check.
+    # baseline = put the previous quarter's record (promises, scores) on top of each transcript.
     "Q2FY27": dict(window=("2026-10", "2026-12"), this=(Q2_RE, CY_RE), prev=Q1_RE,
                    weak_this=WEAK_THIS, weak_prev=WEAK_PREV,
-                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Sep 2026"),
+                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Sep 2026",
+                   label="Q2 FY27", baseline=True, annual_call=False,
+                   audio_this=(re.compile(r"\b[QH]2,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
+                                          r"\b(first half|H1) (of )?(the )?(FY|fiscal( year)?|financial year) ?'?(20)?27\b", re.I),
+                               # spoken period without the day: "the quarter ended September 2026"
+                               re.compile(r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? )?sep(tember|t)?\.?,? 2026", re.I)),
+                   audio_prev=re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
+                                         r"(quarter|three months) ended (on )?(30(th)? )?june,? 2026", re.I),
+                   prompt="Q2 FY27, H1 FY27, Q1 FY27"),
+    # Q4 FY26: the annual-results call (full year + FY27 guidance). Earliest quarter, so no baseline
+    # on top. Wealth First's annual call is read here.
+    "Q4FY26": dict(window=("2026-04", "2026-06"), this=(Q4_RE, CY_Q1_RE),
+                   prev=re.compile(f"(?:{Q3FY26_RE.pattern})|(?:{Q1_RE.pattern})|(?:{Q2_RE.pattern})", re.I),
+                   weak_this=WEAK_THIS_Q4, weak_prev=WEAK_PREV_Q4,
+                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Mar 2026",
+                   label="Q4 FY26", baseline=False, annual_call=True, exclude=(AGM_RE, CALL_RE),
+                   audio_this=(re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
+                                          r"\b(second half|H2) (of )?(the )?(FY|fiscal( year)?|financial year) ?'?(20)?26\b", re.I),
+                               re.compile(r"(quarter|year) ended (on )?(31(st)? )?march,? 2026", re.I)),
+                   audio_prev=re.compile(r"\bQ3,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
+                                         r"(quarter|three months|nine months) ended (on )?(31(st)? )?december,? 2025", re.I),
+                   prompt="Q4 FY26, FY26, FY27 guidance, Q3 FY26"),
 }
 
 AUDIO_EXT = re.compile(r"\.(mp3|mp4|m4a|wav|aac|ogg|webm|wma|m3u8)(\?|$)", re.I)
@@ -47,6 +97,10 @@ def score(text, config):
     """(strength, score): 2 = names the quarter (FY27 or calendar-year wording) more than Q1 FY27;
     1 = never names it but bare Q2/H1 words outnumber bare Q1 words (weak: flagged); 0 = reject."""
     head = text[:20000]
+    if config.get("exclude"):              # e.g. an AGM transcript, not a results call
+        bad, ok = config["exclude"]
+        if bad.search(text[:1500]) and not ok.search(text[:1500]):
+            return (0, 0)
     hits = sum(len(r.findall(head)) for r in config["this"])
     if hits:
         sc = hits - len(config["prev"].findall(head))

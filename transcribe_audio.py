@@ -37,24 +37,17 @@ MODEL = os.environ.get("WHISPER_MODEL") or "large-v3"      # distil-large-v3 gar
 MAX_SHARDS = 20
 BUDGET_MIN = float(os.environ.get("BUDGET_MIN") or 300)   # stop starting new files after this
 MAX_AUDIO_MIN = 240                                         # longer files are skipped
-ANNUAL_ONLY = {"WEALTH"}
+ANNUAL_ONLY = set() if CONFIG.get("annual_call") else {"WEALTH"}   # Wealth First: Q4 call only
 # Statuses that will not change by transcribing again: skip that link in later runs
 FINAL_FAIL = {"not_quarter_call", "no_speech", "too_long"}
 LOG_FIELDS = ["code", "company", "url", "status", "audio_min", "note", "run_date"]
 
-# Spoken forms Whisper writes that the PDF patterns miss ("Q2 of FY27", "first half of FY27")
-FYS = r"(FY|F ?by|F5|AY|F\.Y\.|F Y|fiscal( year)?|financial year)"     # how Whisper writes "FY"
-AUDIO_THIS = re.compile(r"\b[QH]2,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
-                        r"\b(first half|H1) (of )?(the )?(FY|fiscal( year)?|financial year) ?'?(20)?27\b", re.I)
-AUDIO_PREV = re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
-                        r"(quarter|three months) ended (on )?(30(th)? )?june,? 2026", re.I)
-# Spoken period without the day: "the quarter ended September 2026" (IRB InvIT was wrongly rejected)
-AUDIO_THIS2 = re.compile(r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? )?sep(tember|t)?\.?,? 2026", re.I)
-CONFIG["this"] = tuple(CONFIG["this"]) + (AUDIO_THIS, AUDIO_THIS2)
-CONFIG["prev"] = re.compile(f"(?:{CONFIG['prev'].pattern})|(?:{AUDIO_PREV.pattern})", re.I)
+# Spoken forms Whisper writes that the PDF patterns miss: kept per quarter in qcheck.py
+CONFIG["this"] = tuple(CONFIG["this"]) + tuple(CONFIG["audio_this"])
+CONFIG["prev"] = re.compile(f"(?:{CONFIG['prev'].pattern})|(?:{CONFIG['audio_prev'].pattern})", re.I)
 
 PROMPT = ("Quarterly earnings conference call of an Indian listed company. Figures in rupees crore. "
-          "Q2 FY27, H1 FY27, Q1 FY27, YoY, QoQ, EBITDA, PAT, margin, basis points, order book, capex.")
+          f"{CONFIG['prompt']}, YoY, QoQ, EBITDA, PAT, margin, basis points, order book, capex.")
 
 s = requests.Session()
 s.headers["User-Agent"] = "Mozilla/5.0"

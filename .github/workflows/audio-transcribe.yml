@@ -2,7 +2,7 @@ name: Audio transcripts (no PDF)
 # For companies with no usable PDF transcript: download the call recording (Screener "REC"
 # link or an audio link in extra_sources.csv), transcribe it with Whisper on GitHub's free
 # machines, run the quarter check and the number check, and save it to the reading queue.
-# Runs after every Q2 refresh, or by hand. Up to 20 machines work in parallel.
+# Runs after every Q2 refresh, or by hand (pick the quarter, e.g. Q4FY26). Up to 20 machines work in parallel.
 on:
   workflow_run:
     workflows: ["Q2 refresh (list + fetch)"]
@@ -11,6 +11,9 @@ on:
     - cron: "0 7 * * 1,4"    # Mon and Thu 12:30 IST, after the 09:00 IST refresh
   workflow_dispatch:
     inputs:
+      quarter:
+        description: "Quarter (Q2FY27 or Q4FY26)"
+        default: "Q2FY27"
       codes:
         description: "Only these company codes, comma-separated (blank = every company that needs audio)"
         default: ""
@@ -27,7 +30,7 @@ on:
         description: "Whisper model"
         default: "large-v3"
 env:
-  QUARTER: Q2FY27
+  QUARTER: ${{ inputs.quarter || 'Q2FY27' }}   # after-refresh and scheduled runs: Q2
   CODES: ${{ inputs.codes }}
   TEST_URL: ${{ inputs.test_url }}
   TEST_CODE: ${{ inputs.test_code }}
@@ -113,15 +116,15 @@ jobs:
           merge-multiple: true
       - name: Add transcripts to the reading queue
         run: python transcribe_audio.py collect
-      - name: Refresh the queue log (adds the Q1 baseline to each audio file)
+      - name: Refresh the queue log (adds the previous-quarter baseline to each audio file, if any)
         run: python fetch_queue.py
       - name: Save to the private data repo
         run: |
           cd data
           git config user.name "tracker-bot"
           git config user.email "tracker-bot@users.noreply.github.com"
-          git add queue/Q2FY27
-          git commit -m "Q2 FY27 audio transcripts" || echo "No changes"
+          git add "queue/$QUARTER"
+          git commit -m "$QUARTER audio transcripts" || echo "No changes"
           # no concurrency lock (a queued lock cancels older waiting runs and loses their transcripts).
           # If another run wrote to the data repo meanwhile, start again from its latest state:
           # re-add this run's transcripts and rebuild the logs, then push. Fail loudly if it never works.
@@ -130,8 +133,8 @@ jobs:
             git rebase --abort 2>/dev/null || true
             git fetch -q origin && git reset -q --hard origin/main
             (cd .. && python transcribe_audio.py collect && python fetch_queue.py)
-            git add queue/Q2FY27
-            git commit -m "Q2 FY27 audio transcripts" || echo "No changes"
+            git add "queue/$QUARTER"
+            git commit -m "$QUARTER audio transcripts" || echo "No changes"
             sleep $((i*20))
           done
           exit 1
