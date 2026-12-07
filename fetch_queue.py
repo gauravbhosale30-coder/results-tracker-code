@@ -75,7 +75,7 @@ def pdf_text(url):
             with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
                 f.write(r.content)
                 f.flush()
-                out = subprocess.run(["pdftotext", f.name, "-"], capture_output=True, text=True)
+                out = subprocess.run(["pdftotext", f.name, "-"], capture_output=True, text=True, errors="replace")
             text = re.sub(r"[ \t]+", " ", out.stdout)
             return re.sub(r"\n{3,}", "\n\n", text)
         time.sleep(5)
