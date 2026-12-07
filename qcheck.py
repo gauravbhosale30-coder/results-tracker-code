@@ -48,6 +48,27 @@ WEAK_PREV_Q4 = re.compile(r"\b(Q3|9M|third quarter|nine months|december quarter|
                           r"Q1|Q2|H1|first quarter|second quarter|june quarter|september quarter)\b", re.I)
 # AGM transcripts (some in June) talk about FY26 all through: reject when the title says AGM
 # and does not say earnings/results call.
+# ---------- Q1 FY26 (Apr-Jun 2025; calls Jul-Sep 2025) ----------
+# A real Q1 FY26 call names Q1 FY26 / the quarter ended 30 Jun 2025 more often than Q4 FY25
+# (later calls, Q2 FY26 and Q1/Q2 FY27, also quote Q1 FY26, so their own quarter counts against too).
+Q1FY26_RE = re.compile(r"Q1\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|(first|1st) quarter (of |for )?(the )?"
+                       r"(fiscal|financial year|FY)\s*'?(20)?(26|2025-26)\b|"
+                       r"(quarter|three months) ended (on )?(30(th)? june,? 2025|june 30(th)?,? 2025)|"
+                       r"Q1 (of )?(FY ?)?2025-26|Q1\s*(FY)?\s*2026\b(?!-)|Q1'26", re.I)
+Q4FY25_RE = re.compile(r"Q4\s*-?\s*(FY|F\.Y\.)\s*'?(20)?25\b|H2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?25\b|"
+                       r"(fourth|4th) quarter (of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(25|2024-25)\b|"
+                       r"(quarter|year|twelve months) ended (on )?(31(st)? march,? 2025|march 31(st)?,? 2025)|"
+                       r"Q4 (of )?(FY ?)?2024-25|Q4'25", re.I)
+Q2FY26_RE = re.compile(r"Q2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|H1\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|"
+                       r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? sep(tember|t)?\.?,? 2025|sep(tember|t)?\.? 30(th)?,? 2025)|"
+                       r"Q2 (of )?(FY ?)?2025-26|Q2'26", re.I)
+# Calendar-year reporters: Apr-Jun 2025 is their Q2 CY25 / first half.
+CY_Q2_25_RE = re.compile(r"Q2\s*(CY|C\.Y\.)\s*'?(20)?25\b|Q2 (of )?(CY|calendar year )(20)?25\b|"
+                         r"Q2 2025\b(?!-)|second quarter (of )?(20|CY ?|calendar year ?)25\b|"
+                         r"(six months|half[- ]?year) ended (on )?(30(th)? june,? 2025|june 30(th)?,? 2025)", re.I)
+WEAK_THIS_Q1 = re.compile(r"\b(Q1|first quarter|june quarter)\b", re.I)
+WEAK_PREV_Q1 = re.compile(r"\b(Q4|fourth quarter|march quarter)\b", re.I)
+
 AGM_RE = re.compile(r"annual general meeting|\bAGM\b", re.I)
 CALL_RE = re.compile(r"earnings|results?\s+(conference\s+)?call|conference call|concall", re.I)
 
@@ -83,6 +104,18 @@ CONFIGS = {
                    audio_prev=re.compile(r"\bQ3,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
                                          r"(quarter|three months|nine months) ended (on )?(31(st)? )?december,? 2025", re.I),
                    prompt="Q4 FY26, FY26, FY27 guidance, Q3 FY26"),
+    # Q1 FY26: year-ago base for Q1 FY27. Now the earliest quarter, so no baseline on top.
+    # Wealth First (annual call only) is skipped here.
+    "Q1FY26": dict(window=("2025-07", "2025-09"), this=(Q1FY26_RE, CY_Q2_25_RE),
+                   prev=re.compile(f"(?:{Q4FY25_RE.pattern})|(?:{Q2FY26_RE.pattern})|(?:{Q1_RE.pattern})|(?:{Q2_RE.pattern})", re.I),
+                   weak_this=WEAK_THIS_Q1, weak_prev=WEAK_PREV_Q1,
+                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Jun 2025",
+                   label="Q1 FY26", baseline=False, annual_call=False, exclude=(AGM_RE, CALL_RE),
+                   audio_this=(re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b", re.I),
+                               re.compile(r"(quarter|three months) ended (on )?(30(th)? )?june,? 2025", re.I)),
+                   audio_prev=re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?25\b|"
+                                         r"(quarter|year) ended (on )?(31(st)? )?march,? 2025", re.I),
+                   prompt="Q1 FY26, FY26 guidance, Q4 FY25, FY25"),
 }
 
 AUDIO_EXT = re.compile(r"\.(mp3|mp4|m4a|wav|aac|ogg|webm|wma|m3u8)(\?|$)", re.I)

@@ -1,6 +1,6 @@
 """Fetch one quarter's concall transcripts for the tracking list into a reading queue.
 
-QUARTER=Q2FY27 (default) or Q4FY26 (back-quarter). The Q1FY27 queue is final and is not touched.
+QUARTER=Q2FY27 (default), or Q4FY26 / Q1FY26 (back-quarters). The Q1FY27 queue is final and is not touched.
 Add a CONFIG entry in qcheck.py to run another quarter.
 
 Reads  data/value_chain_leaders.csv  (companies to read)
