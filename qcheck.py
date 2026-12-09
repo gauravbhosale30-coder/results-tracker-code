@@ -51,11 +51,13 @@ WEAK_PREV_Q4 = re.compile(r"\b(Q3|9M|third quarter|nine months|december quarter|
 # ---------- Q1 FY26 (Apr-Jun 2025; calls Jul-Sep 2025) ----------
 # A real Q1 FY26 call names Q1 FY26 / the quarter ended 30 Jun 2025 more often than Q4 FY25
 # (later calls, Q2 FY26 and Q1/Q2 FY27, also quote Q1 FY26, so their own quarter counts against too).
-Q1FY26_RE = re.compile(r"Q1\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|(first|1st) quarter (of |for )?(the )?"
+Q1FY26_RE = re.compile(r"Q\s?[1Il]\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?26\b(?!-)|1Q\s*(FY|F\.Y\.)?\s*'?(20)?26\b(?!-)|"
+                       r"(first|1st) quarter (of |for )?(the )?"
                        r"(fiscal|financial year|FY)\s*'?(20)?(26|2025-26)\b|"
                        r"(quarter|three months) ended (on )?(30(th)? june,? 2025|june 30(th)?,? 2025)|"
                        r"Q1 (of )?(FY ?)?2025-26|Q1\s*(FY)?\s*2026\b(?!-)|Q1'26", re.I)
-Q4FY25_RE = re.compile(r"Q4\s*-?\s*(FY|F\.Y\.)\s*'?(20)?25\b|H2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?25\b|"
+Q4FY25_RE = re.compile(r"Q4\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?25\b|4Q\s*(FY|F\.Y\.)?\s*'?(20)?25\b|"
+                       r"quarter 4 (of )?(the )?(financial year|fiscal|FY)\s*'?(20)?25\b|H2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?25\b|"
                        r"(fourth|4th) quarter (of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(25|2024-25)\b|"
                        r"(quarter|year|twelve months) ended (on )?(31(st)? march,? 2025|march 31(st)?,? 2025)|"
                        r"Q4 (of )?(FY ?)?2024-25|Q4'25", re.I)
@@ -63,7 +65,7 @@ Q2FY26_RE = re.compile(r"Q2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|H1\s*-?\s*(FY|F\.Y\
                        r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? sep(tember|t)?\.?,? 2025|sep(tember|t)?\.? 30(th)?,? 2025)|"
                        r"Q2 (of )?(FY ?)?2025-26|Q2'26", re.I)
 # Calendar-year reporters: Apr-Jun 2025 is their Q2 CY25 / first half.
-CY_Q2_25_RE = re.compile(r"Q2\s*(CY|C\.Y\.)\s*'?(20)?25\b|Q2 (of )?(CY|calendar year )(20)?25\b|"
+CY_Q2_25_RE = re.compile(r"Q2\s*(CY|C\.Y\.)\s*'?(20)?25\b|2Q\s*(CY|FY|C\.Y\.)?\s*'?(20)?25\b|Q2 (of )?(CY|calendar year )(20)?25\b|"
                          r"Q2 2025\b(?!-)|second quarter (of )?(20|CY ?|calendar year ?)25\b|"
                          r"(six months|half[- ]?year) ended (on )?(30(th)? june,? 2025|june 30(th)?,? 2025)", re.I)
 WEAK_THIS_Q1 = re.compile(r"\b(Q1|first quarter|june quarter)\b", re.I)
@@ -111,6 +113,7 @@ CONFIGS = {
                    weak_this=WEAK_THIS_Q1, weak_prev=WEAK_PREV_Q1,
                    waves=("Wave 1", "Wave 2", "Not read"), results_col="Jun 2025",
                    label="Q1 FY26", baseline=False, annual_call=False, exclude=(AGM_RE, CALL_RE),
+                   title_chars=4000,    # cover + title page: names this quarter and no other -> accept
                    audio_this=(re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b", re.I),
                                re.compile(r"(quarter|three months) ended (on )?(30(th)? )?june,? 2025", re.I)),
                    audio_prev=re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?25\b|"
@@ -129,12 +132,18 @@ def is_audio(url):
 def score(text, config):
     """(strength, score): 2 = names the quarter (FY27 or calendar-year wording) more than Q1 FY27;
     1 = never names it but bare Q2/H1 words outnumber bare Q1 words (weak: flagged); 0 = reject."""
+    if config.get("title_chars"):          # curly quotes -> straight, so FY’26 reads as FY'26
+        text = re.sub("[\u2018\u2019\u02bc`\u00b4]", "'", text)
     head = text[:20000]
     if config.get("exclude"):              # e.g. an AGM transcript, not a results call
         bad, ok = config["exclude"]
         if bad.search(text[:1500]) and not ok.search(text[:1500]):
             return (0, 0)
     hits = sum(len(r.findall(head)) for r in config["this"])
+    if config.get("title_chars"):          # the title page decides when it is clear
+        top = text[:config["title_chars"]]
+        if any(r.search(top) for r in config["this"]) and not config["prev"].search(top):
+            return (2, max(hits - len(config["prev"].findall(head)), 1))
     if hits:
         sc = hits - len(config["prev"].findall(head))
         return (2, sc) if sc > 0 else (0, sc)
