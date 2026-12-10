@@ -61,9 +61,15 @@ Q4FY25_RE = re.compile(r"Q4\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?25\b|4Q\s*(FY
                        r"(fourth|4th) quarter (of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(25|2024-25)\b|"
                        r"(quarter|year|twelve months) ended (on )?(31(st)? march,? 2025|march 31(st)?,? 2025)|"
                        r"Q4 (of )?(FY ?)?2024-25|Q4'25", re.I)
-Q2FY26_RE = re.compile(r"Q2\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|H1\s*-?\s*(FY|F\.Y\.)\s*'?(20)?26\b|"
-                       r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? sep(tember|t)?\.?,? 2025|sep(tember|t)?\.? 30(th)?,? 2025)|"
-                       r"Q2 (of )?(FY ?)?2025-26|Q2'26", re.I)
+Q2FY26_RE = re.compile(r"Q\s?2\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?26\b(?!-)|H1\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?26\b(?!-)|"
+                       r"2Q\s*(FY|F\.Y\.)?\s*'?(20)?26\b(?!-)|"
+                       r"(second|2nd) quarter (and (the )?(first )?half[- ]year )?(of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(26|2025-26)\b|"
+                       r"(quarter|half[- ]?year|six months) (and (half[- ]year|six months) )?ended (on )?(30(th)? sep(tember|t)?\.?,? 2025|sep(tember|t)?\.? 30(th)?,? 2025)|"
+                       r"(Q2|H1) (of )?(FY ?)?2025-26|Q2\s*(FY)?\s*2026\b(?!-)|Q2'26", re.I)
+# Calendar-year reporters: Jul-Sep 2025 is their Q3 CY25 / nine months.
+CY_Q3_25_RE = re.compile(r"Q3\s*(CY|C\.Y\.)\s*'?(20)?25\b|3Q\s*(CY|C\.Y\.)?\s*'?(20)?25\b|Q3 (of )?(CY|calendar year )(20)?25\b|"
+                         r"Q3 2025\b(?!-)|third quarter (of )?(20|CY ?|calendar year ?)25\b|"
+                         r"(nine|9) months ended (on )?(30(th)? sep(tember|t)?\.?,? 2025|sep(tember|t)?\.? 30(th)?,? 2025)", re.I)
 # Calendar-year reporters: Apr-Jun 2025 is their Q2 CY25 / first half.
 CY_Q2_25_RE = re.compile(r"Q2\s*(CY|C\.Y\.)\s*'?(20)?25\b|2Q\s*(CY|FY|C\.Y\.)?\s*'?(20)?25\b|Q2 (of )?(CY|calendar year )(20)?25\b|"
                          r"Q2 2025\b(?!-)|second quarter (of )?(20|CY ?|calendar year ?)25\b|"
@@ -119,6 +125,21 @@ CONFIGS = {
                    audio_prev=re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?25\b|"
                                          r"(quarter|year) ended (on )?(31(st)? )?march,? 2025", re.I),
                    prompt="Q1 FY26, FY26 guidance, Q4 FY25, FY25"),
+    # Q2 FY26 (Jul-Sep 2025; calls Oct-Dec 2025): back-quarter between Q1 FY26 and Q4 FY26.
+    # Later calls (Q3/Q4 FY26, Q1/Q2 FY27) quote Q2 FY26 for comparison, so their own quarter counts against.
+    "Q2FY26": dict(window=("2025-10", "2025-12"), this=(Q2FY26_RE, CY_Q3_25_RE),
+                   prev=re.compile(f"(?:{Q1FY26_RE.pattern})|(?:{Q3FY26_RE.pattern})|(?:{Q1_RE.pattern})|(?:{Q2_RE.pattern})", re.I),
+                   # weak path: a call that keeps naming FY27 / 2026-27 is a later year's call
+                   weak_this=WEAK_THIS, weak_prev=re.compile(f"(?:{WEAK_PREV.pattern})|\\b(FY|F\\.Y\\.)\\s*'?(20)?27\\b|2026-27", re.I),
+                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Sep 2025",
+                   label="Q2 FY26", baseline=False, annual_call=False, exclude=(AGM_RE, CALL_RE),
+                   title_chars=4000,
+                   audio_this=(re.compile(r"\bQ2,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
+                                          r"\b(first half|H1) (of )?(the )?(FY|fiscal( year)?|financial year) ?'?(20)?26\b", re.I),
+                               re.compile(r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? )?sep(tember|t)?\.?,? 2025", re.I)),
+                   audio_prev=re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
+                                         r"(quarter|three months) ended (on )?(30(th)? )?june,? 2025", re.I),
+                   prompt="Q2 FY26, H1 FY26, Q1 FY26"),
 }
 
 AUDIO_EXT = re.compile(r"\.(mp3|mp4|m4a|wav|aac|ogg|webm|wma|m3u8)(\?|$)", re.I)
