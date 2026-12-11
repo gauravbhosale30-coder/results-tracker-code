@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       quarter:
-        description: "Quarter (Q2FY27, Q4FY26 or Q1FY26)"
+        description: "Quarter (Q2FY27, Q4FY26, Q3FY26, Q2FY26 or Q1FY26)"
         default: "Q2FY27"
       codes:
         description: "Only these company codes, comma-separated (blank = every company that needs audio)"
