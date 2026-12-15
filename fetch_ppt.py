@@ -117,6 +117,16 @@ def pdf_pages(url):
     return None
 
 
+def is_transcript(url, pages):
+    return bool(re.search(r"transcript|concall", url, re.I)) or \
+        sum(p.lower().count("moderator") for p in pages) >= 3
+
+
+assert is_transcript("x/VIL_Concall_Transcript.pdf", ["a"])
+assert is_transcript("x/deck.pdf", ["Moderator: hi", "Moderator: next", "Moderator: bye"])
+assert not is_transcript("x/InvestorPresentationQ2FY26.pdf", ["Revenue 100"])
+
+
 def keep(page):
     digits = len(re.findall(r"\d[\d,.]*%?", page))
     return digits >= 15 or (digits >= 5 and KEEP_WORDS.search(page))
@@ -181,6 +191,9 @@ for n, c in enumerate(targets, 1):
                 pages = pdf_pages(url)
             if not pages or len(pages) < MIN_PAGES:
                 note = f"no deck (letter/notice or download failed): {url}"
+                continue
+            if is_transcript(url, pages):     # calls are read from transcripts elsewhere, not here
+                note = f"call transcript, not a deck: {url}"
                 continue
             hits = quarter_hits("\n".join(pages), q)
             if best is None or (hits, len(pages)) > (best[0], len(best[3])):
