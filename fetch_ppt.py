@@ -24,6 +24,7 @@ LOG = f"{OUT}/_log.csv"
 LOG_FIELDS = ["code", "quarter", "status", "filed", "source", "pages_kept", "pages_total", "note"]
 KEEP_WORDS = re.compile(r"market share|segment|volume|order book|order inflow|capacity|utili[sz]ation|"
                         r"realisation|realization|ebitda|revenue|guidance|outlook", re.I)
+MIN_PAGES = 4                                # fewer = cover letter or meeting notice, not a deck
 PPT_DESC = re.compile(r"investor presentation|analysts?/institutional investor meet|earnings presentation", re.I)
 
 
@@ -46,9 +47,27 @@ assert quarter_of(datetime(2026, 10, 30)) == "Q2FY27"
 
 
 def quarter_hits(text, quarter):
-    """How often the text names this quarter (Q1 FY26, Q1FY26, Q1 FY'26, Q1 FY2026 ...)."""
-    q, fy = quarter[1], quarter[-2:]
-    return len(re.findall(rf"\bQ{q}\s*[-']?\s*FY\s*'?\s*(?:20)?{fy}\b", text, re.I))
+    """How often the text names this quarter: Q1 FY26 / Q1FY26 / Q1 FY'26 / Q1 FY2025-26, or its end date."""
+    q, fy = int(quarter[1]), int(quarter[-2:])
+    mon = ["Jun", "Sep", "Dec", "Mar"][q - 1]
+    yy = fy if q == 4 else fy - 1                       # calendar year the quarter ends in
+    pats = [rf"\bQ{q}\s*[-']?\s*FY\s*'?\s*(?:20)?(?:{fy - 1}\s*[-/]\s*)?(?:20)?{fy}\b",
+            rf"\b{mon}\w*\W{{0,4}}(?:\d{{1,2}}\w{{0,2}}\W{{0,3}})?(?:20)?{yy}\b"]  # (30th) September (30,) 2025 / Sep'25
+    return sum(len(re.findall(p, text, re.I)) for p in pats)
+
+
+def linked_pdf(text):
+    """A cover letter that only points to the deck on the company website: return that link."""
+    m = re.search(r"https?://\S+?\.pdf", re.sub(r"-\s*\n\s*", "-", text), re.I)
+    return m.group(0) if m else None
+
+
+assert quarter_hits("Investor Presentation Q2 FY 2025-26", "Q2FY26") == 1
+assert quarter_hits("quarter ended 30th September 2025", "Q2FY26") == 1
+assert quarter_hits("Q3FY26 results, December 31, 2025", "Q3FY26") == 2
+assert quarter_hits("Q3FY26", "Q2FY26") == 0
+assert linked_pdf("at https://docs.trent-\n    tata.com/Investor_Presentation_Q3FY26.pdf\nThanks") == \
+    "https://docs.trent-tata.com/Investor_Presentation_Q3FY26.pdf"
 
 
 s = requests.Session()
@@ -155,11 +174,14 @@ for n, c in enumerate(targets, 1):
         best, status, note = None, "no_ppt_found", "" if filings is not None else "NSE refused; no hand link"
         for filed, url in cands:
             pages = pdf_pages(url)
-            if not pages:
-                note = f"not a PDF or download failed: {url}"
+            if pages and len(pages) < MIN_PAGES and linked_pdf("\n".join(pages)):
+                url = linked_pdf("\n".join(pages))  # letter points to the deck on the company site
+                pages = pdf_pages(url)
+            if not pages or len(pages) < MIN_PAGES:
+                note = f"no deck (letter/notice or download failed): {url}"
                 continue
             hits = quarter_hits("\n".join(pages), q)
-            if best is None or hits > best[0]:
+            if best is None or (hits, len(pages)) > (best[0], len(best[3])):
                 best = (hits, filed, url, pages)
         if best:
             hits, filed, url, pages = best
