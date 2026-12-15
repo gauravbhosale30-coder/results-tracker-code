@@ -25,7 +25,9 @@ LOG_FIELDS = ["code", "quarter", "status", "filed", "source", "pages_kept", "pag
 KEEP_WORDS = re.compile(r"market share|segment|volume|order book|order inflow|capacity|utili[sz]ation|"
                         r"realisation|realization|ebitda|revenue|guidance|outlook", re.I)
 MIN_PAGES = 4                                # fewer = cover letter or meeting notice, not a deck
-PPT_DESC = re.compile(r"investor presentation|analysts?/institutional investor meet|earnings presentation", re.I)
+# Decks are filed under many headings ("Investor Presentation", "Updates", "Analysts/Institutional Investor Meet"),
+# so match the heading, the summary text and the file name.
+PPT_DESC = re.compile(r"presentation|\bppt\b|analysts?/institutional investor meet", re.I)
 
 
 def quarter_of(filed):
@@ -158,8 +160,8 @@ for n, c in enumerate(targets, 1):
         print("NSE refused twice; using hand links only.", flush=True)
     by_q = {}
     for f in filings or []:
-        desc = f"{f.get('desc', '')} {f.get('attchmntText', '')}"
         url = f.get("attchmntFile") or ""
+        desc = f"{f.get('desc', '')} {f.get('attchmntText', '')} {url.rsplit('/', 1)[-1]}"
         if not (PPT_DESC.search(desc) and url.lower().endswith(".pdf")):
             continue
         try:
