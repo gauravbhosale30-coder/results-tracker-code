@@ -25,7 +25,7 @@ CODES = [c.strip() for c in os.environ.get("CODES", "").split(",") if c.strip()]
 
 SERIES = {  # short name -> Screener chart query
     "pe": "Price to Earning-Median PE-EPS",
-    "pb": "Price to book value-Median PB-Book value",
+    "pb": "Price to book value-Median PBV-Book value",
     "ev_ebitda": "EV Multiple-Median EV Multiple-EBITDA",
     "mcap_sales": "Market Cap to Sales-Median Market Cap to Sales-Sales",
 }
@@ -79,8 +79,13 @@ def chart(cid, q, consolidated):
     if r is None or not r.ok:
         return []
     try:
-        ds = r.json()["datasets"][0]["values"]
-    except (ValueError, KeyError, IndexError):
+        sets = r.json()["datasets"]
+    except (ValueError, KeyError):
+        return []
+    want = q.split("-")[0].lower()  # the chart also returns the median and base series
+    ds = next((d["values"] for d in sets if str(d.get("metric", "")).lower() == want), None)
+    if ds is None:
+        print("  chart", q, "returned", [d.get("metric") for d in sets], flush=True)
         return []
     out = []
     for d, v in ds:
