@@ -130,7 +130,11 @@ def company(code):
     cid = info["data-company-id"]
     got = 0
     for short, q in SERIES.items():
-        st = stats(chart(cid, q, cons))
+        vals = chart(cid, q, cons)
+        if not vals and cons:  # some companies keep chart history only on the standalone basis
+            vals = chart(cid, q, False)
+            row["chart_basis"] = "standalone"
+        st = stats(vals)
         got += bool(st)
         for k, v in st.items():
             row[f"{short}_{k}"] = v
@@ -166,6 +170,10 @@ def main():
 
 
 def write(out):
+    # a rerun for some codes replaces only their rows in today's file
+    done = {r["code"] for r in out}
+    old = [r for r in csv.DictReader(open(OUT))] if os.path.exists(OUT) else []
+    out = [r for r in old if r["code"] not in done] + out
     first = ["code", "value_chain", "sub_industry", "read_mode", "status", "basis"]
     rest = sorted({k for r in out for k in r} - set(first))
     with open(OUT, "w", newline="") as f:
