@@ -8,6 +8,9 @@ on:
       only_list:
         description: "1 = tracking list only, merged into the existing manifest"
         default: "1"
+      list:
+        description: "Company list in the data repo (blank = tracking list)"
+        default: ""
 jobs:
   list:
     runs-on: ubuntu-latest
@@ -27,6 +30,7 @@ jobs:
         env:
           LIMIT: ${{ inputs.limit }}
           ONLY_LIST: ${{ inputs.only_list }}
+          LIST: ${{ inputs.list && format('data/{0}', inputs.list) || '' }}
       - name: Save manifest to the private data repo
         run: |
           cd data

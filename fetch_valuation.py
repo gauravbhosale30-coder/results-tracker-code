@@ -19,8 +19,8 @@ from urllib.parse import quote
 import requests
 from bs4 import BeautifulSoup
 
-LIST = "data/value_chain_leaders.csv"
-OUT = f"data/valuation/{date.today()}.csv"
+LIST = os.environ.get("LIST") or "data/value_chain_leaders.csv"
+OUT = os.environ.get("OUT_FILE") or f"data/valuation/{date.today()}.csv"
 CODES = [c.strip() for c in os.environ.get("CODES", "").split(",") if c.strip()]
 
 SERIES = {  # short name -> Screener chart query

@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup
 
 UNIVERSE = "data/universe.csv"
 MANIFEST = "data/manifest.csv"
-LIST = "data/value_chain_leaders.csv"
+LIST = os.environ.get("LIST") or "data/value_chain_leaders.csv"
 LIMIT = int(os.environ.get("LIMIT") or 0)
 ONLY_LIST = os.environ.get("ONLY_LIST") == "1"
 

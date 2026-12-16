@@ -29,7 +29,7 @@ import requests
 
 from qcheck import CONFIGS, is_audio, score as qscore
 
-LIST = "data/value_chain_leaders.csv"
+LIST = os.environ.get("LIST") or "data/value_chain_leaders.csv"
 MANIFEST = "data/manifest.csv"
 QUARTER = os.environ.get("QUARTER") or "Q2FY27"
 LIMIT = int(os.environ.get("LIMIT") or 0)
@@ -54,7 +54,7 @@ GOOD = {"saved", "saved_weak_match", "saved_joint", "already_done", "manual_kept
         "saved_audio", "no_call_held"}
 AUDIO_MARK = "Source type: audio"            # header line written by transcribe_audio.py
 
-OUT = f"data/queue/{QUARTER}"
+OUT = os.environ.get("OUT_DIR") or f"data/queue/{QUARTER}"  # deep-dive runs write elsewhere
 os.makedirs(OUT, exist_ok=True)
 s = requests.Session()
 s.headers["User-Agent"] = "Mozilla/5.0"
