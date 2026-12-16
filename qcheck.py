@@ -175,6 +175,20 @@ CONFIGS = {
                    audio_prev=re.compile(r"\bQ2,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
                                          r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? )?sep(tember|t)?\.?,? 2025", re.I),
                    prompt="Q3 FY26, 9M FY26, Q2 FY26, FY27"),
+    # Q1 FY27 (Apr-Jun 2026; calls Jul-Sep 2026): added 16 Dec 2026 for late hand-uploaded audio (ADANIENT).
+    # Q1 FY27 or Q2 CY26 must outnumber short Q4 FY26 forms and Q2 FY27.
+    "Q1FY27": dict(window=("2026-07", "2026-09"),
+                   this=(Q1_RE, re.compile(CY_Q2_25_RE.pattern.replace("25", "26"), re.I)),
+                   prev=re.compile(f"(?:{Q4FY26_SHORT_RE.pattern})|(?:{Q2_RE.pattern})", re.I),
+                   weak_this=WEAK_THIS_Q1, weak_prev=WEAK_PREV_Q1,
+                   waves=("Wave 1", "Wave 2", "Not read"), results_col="Jun 2026",
+                   label="Q1 FY27", baseline=False, annual_call=False, exclude=(AGM_RE, CALL_RE),
+                   title_chars=4000,
+                   audio_this=(re.compile(r"\bQ1,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b", re.I),
+                               re.compile(r"(quarter|three months) ended (on )?(30(th)? )?june,? 2026", re.I)),
+                   audio_prev=re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
+                                         r"(quarter|year) ended (on )?(31(st)? )?march,? 2026", re.I),
+                   prompt="Q1 FY27, FY27 guidance, Q4 FY26, FY26"),
 }
 
 AUDIO_EXT = re.compile(r"\.(mp3|mp4|m4a|wav|aac|ogg|webm|wma|m3u8)(\?|$)", re.I)
