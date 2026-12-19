@@ -45,9 +45,11 @@ for sym in sorted({k[0] for k in rows}):
     debt = sum(f(b.get(k)) or 0 for k in ("borrowings_nc", "borrowings_c")) or (f(b.get("borrowings")) or 0)
     cash = (f(b.get("cash")) or 0) + (f(b.get("bank_balances")) or 0)
     ev = mcap + debt - cash
+    sales4 = sum(f(r.get("sales")) or 0 for r in last4)
+    lender = sales4 and sum(f(r.get("interest")) or 0 for r in last4) / sales4 > 0.3   # EV/EBITDA means little for lenders
     out.append(dict(symbol=sym, basis=basis, price=pr["close"], price_date=pr["date"], mcap_cr=round(mcap / 1e7, 1),
                     pe=round(mcap / pat, 1) if pat > 0 else "", pb=round(mcap / eq, 2) if eq and eq > 0 else "",
-                    ev_ebitda=round(ev / ebitda, 1) if ebitda > 0 and debt is not None else "",
+                    ev_ebitda=round(ev / ebitda, 1) if ebitda > 0 and not lender else "",
                     ttm_to=last4[-1]["end"], bs_date=b.get("end", ""), note=""))
 import os
 os.makedirs("data/valuation", exist_ok=True)
