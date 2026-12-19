@@ -149,11 +149,12 @@ def results_pdf(code, broadcast):
     items = items if isinstance(items, list) else items.get("data", []) if isinstance(items, dict) else []
     print(f"  {code}: {len(items)} announcements on {day}: "
           f"{[str(f.get('desc', ''))[:40] for f in items][:6]}", flush=True)
-    for f in items:
-        desc = f"{f.get('desc', '')} {f.get('attchmntText', '')}"
-        url = f.get("attchmntFile") or ""
-        if url.lower().endswith(".pdf") and re.search(r"financial result|outcome of board|results", desc, re.I):
-            return url
+    for pat in (r"integrated filing", r"financial result", r"outcome of board|results"):   # best source first
+        for f in items:
+            desc = f"{f.get('desc', '')} {f.get('attchmntText', '')}"
+            url = f.get("attchmntFile") or ""
+            if url.lower().endswith((".pdf", ".zip")) and re.search(pat, desc, re.I):
+                return url
     return ""
 
 
@@ -185,7 +186,17 @@ def save_pdf_pages(code, basis, url):
         open(f"{d}/f.pdf", "wb").write(content)
         txt = subprocess.run(["pdftotext", "-layout", f"{d}/f.pdf", "-"], capture_output=True, text=True,
                              errors="replace").stdout
-    pages = [f"--- page {i + 1} ---\n{p}" for i, p in enumerate(txt.split("\f")) if re.search(r"segment", p, re.I)]
+        raw = txt.split("\f")
+        for i, p in enumerate(raw[:60]):            # scanned pages: OCR them (needs tesseract)
+            if len(p.strip()) < 40:
+                img = f"{d}/p{i}"
+                subprocess.run(["pdftoppm", "-r", "200", "-png", "-f", str(i + 1), "-l", str(i + 1), "-singlefile",
+                                f"{d}/f.pdf", img], capture_output=True)
+                if os.path.exists(img + ".png"):
+                    raw[i] = "[OCR]\n" + subprocess.run(["tesseract", img + ".png", "-", "--psm", "6"],
+                                                         capture_output=True, text=True, errors="replace").stdout
+    pages = [f"--- page {i + 1} ---\n{p}" for i, p in enumerate(raw) if re.search(r"segment", p, re.I)]
+    print(f"  {code}: results PDF {len(raw)} pages, {len(pages)} with segment data: {url}", flush=True)
     os.makedirs(f"{OUT}/pdf", exist_ok=True)
     open(f"{OUT}/pdf/{code}{'_' + basis if basis else ''}.txt", "w", encoding="utf-8").write(f"Source: {url}\n\n" + "\n\n".join(pages))
 
