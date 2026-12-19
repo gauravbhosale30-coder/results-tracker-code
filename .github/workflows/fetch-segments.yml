@@ -35,6 +35,10 @@ jobs:
         if: always()
         env:
           PERIOD_END: ${{ inputs.period_end }}
+      - run: python combine_segments.py || echo "Need both the Q2 and Q4 tables for a year; skipped"
+        if: always()
+        env:
+          FY: "26"   # change when FY27 tables exist
       - name: Save segment data to the private data repo
         if: always()
         run: |
