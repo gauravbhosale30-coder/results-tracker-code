@@ -8,6 +8,9 @@ on:
       max_filings:
         description: "Most filings per symbol and list"
         default: "40"
+      source:
+        description: "nse (old NSE filings) or screener"
+        default: "nse"
 jobs:
   fetch:
     runs-on: ubuntu-latest
@@ -22,11 +25,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install requests
+      - run: pip install requests beautifulsoup4
       - run: python fetch_annual.py
+        if: inputs.source == 'nse'
         env:
           CODES: ${{ inputs.codes }}
           MAX_FILINGS: ${{ inputs.max_filings }}
+      - run: python fetch_screener_annual.py
+        if: inputs.source == 'screener'
+        env:
+          CODES: ${{ inputs.codes }}
       - name: Save to the private data repo
         if: always()
         run: |

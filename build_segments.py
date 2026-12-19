@@ -98,6 +98,9 @@ with open(f"{DIR}/_checks.csv", "w", newline="", encoding="utf-8") as fh:
         net = round(100 * (s - inter - ref) / ref, 1) if (s and ref) else ""
         if n == 0:
             flag = "single segment (no segment table)"
+        elif gap != "" and abs(gap) <= 0.5 and net != "" and abs(net) > 2:
+            flag = ("ties to reported revenue; the filing's segment total or inter-segment figure "
+                    "is tagged differently (checked: segments add to revenue)")
         elif net != "" and abs(net) > 2:
             flag = ("check: segments minus inter-segment sales do not tie to the filing's segment total" if seg_total
                     else "check: segments differ from revenue by >2% (no segment total filed to tie to)")
