@@ -53,6 +53,32 @@ s.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537
                   "Accept": "application/json, text/plain, */*", "Referer": "https://www.nseindia.com/"})
 
 
+def nse_integrated(symbol):
+    """Since the Dec 2024 quarter, results are filed as SEBI 'Integrated Filing (Financials)' and listed here,
+    not in corporates-financial-results. Returns the list for this period, or None."""
+    period = datetime.strptime(PERIOD_END, "%d-%m-%Y").strftime("%d-%b-%Y")
+    try:
+        s.get("https://www.nseindia.com/", timeout=30)
+        s.get(f"https://www.nseindia.com/companies-listing/corporate-integrated-filing?symbol={symbol}", timeout=30)
+        r = s.get("https://www.nseindia.com/api/integrated-filing-results",
+                  params={"index": "equities", "type": "Integrated Filing- Financials", "page": 1, "size": 50,
+                          "symbol": symbol, "period_ended": period}, timeout=60)
+        if not r.ok:
+            print(f"  {symbol}: integrated HTTP {r.status_code}: {r.text[:150]!r}", flush=True)
+            return None
+        j = r.json()
+    except (requests.RequestException, json.JSONDecodeError) as e:
+        print(f"  {symbol}: integrated {type(e).__name__}: {str(e)[:150]}", flush=True)
+        return None
+    items = j if isinstance(j, list) else j.get("data", []) if isinstance(j, dict) else []
+    return items
+
+
+def xml_links(x):
+    """Every XBRL (.xml) link anywhere in an API row."""
+    return [str(v) for v in x.values() if isinstance(v, str) and v.lower().startswith("http") and ".xml" in v.lower()]
+
+
 def nse_results(symbol):
     """NSE's list of quarterly results filings for a symbol, or None if NSE refuses.
     Tries the plain call, then the dated form; prints why a call failed so a block shows in the log."""
@@ -166,26 +192,36 @@ for n, c in enumerate(targets, 1):
     if code.isdigit():
         log[code] = dict(code=code, status="not_on_nse", note="BSE-only code; NSE has no filings")
         continue
-    data = None if refusals >= 3 else nse_results(code)
+    data = None if refusals >= 3 else nse_integrated(code)
+    integrated = bool(data)
+    if not integrated:
+        data = None if refusals >= 3 else nse_results(code)
     refusals = refusals + 1 if data is None else 0
     if data is None:
         log[code] = dict(code=code, status="nse_refused", note="NSE refused or answered non-JSON")
         print(f"{n}/{len(targets)} {code}: NSE refused", flush=True)
         continue
     items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+    if integrated and not os.path.exists(f"{OUT}/_api_sample_integrated.json"):
+        json.dump(items[:3], open(f"{OUT}/_api_sample_integrated.json", "w"), indent=1)
     if not sample_saved and items:
         json.dump(items[:3], open(f"{OUT}/_api_sample.json", "w"), indent=1)
         sample_saved = True
-    hits = [x for x in items if pick(["toDate", "to_date", "period_end"], x) in END_DATES]
+    if integrated:       # the API already filtered by period; keep rows that name it if any do
+        dated = [x for x in items if any(str(v)[:11] in END_DATES for v in x.values())]
+        hits = dated or items
+    else:
+        hits = [x for x in items if pick(["toDate", "to_date", "period_end"], x) in END_DATES]
     if not hits:
         log[code] = dict(code=code, status="no_filing", note=f"{len(items)} filings listed, none for {PERIOD_END}")
         print(f"{n}/{len(targets)} {code}: no filing", flush=True)
         continue
     got = []
     for x in hits:
-        cons = pick(["consolidated", "Consolidated"], x)
+        cons = pick(["consolidated", "Consolidated"], x) or " ".join(
+            str(v) for k, v in x.items() if "onsolid" in str(k) or "onsolid" in str(v))
         basis = "std" if re.search(r"non|stand", cons, re.I) else "cons"
-        url = pick(["xbrl", "xbrlFile", "xbrl_url"], x)
+        url = pick(["xbrl", "xbrlFile", "xbrl_url"], x) or next(iter(xml_links(x)), "")
         if not url.lower().startswith("http") or any(g[0] == basis for g in got):
             continue
         try:
