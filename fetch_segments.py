@@ -54,14 +54,29 @@ s.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537
 
 
 def nse_results(symbol):
-    """NSE's list of quarterly results filings for a symbol, or None if NSE refuses."""
+    """NSE's list of quarterly results filings for a symbol, or None if NSE refuses.
+    Tries the plain call, then the dated form; prints why a call failed so a block shows in the log."""
+    d = datetime.strptime(PERIOD_END, "%d-%m-%Y")
+    frm, to = d.replace(day=1).strftime("01-%m-%Y"), datetime(d.year + (d.month + 3 > 12), (d.month + 3 - 1) % 12 + 1, 28)
+    tries = [{"index": "equities", "symbol": symbol, "period": "Quarterly"},
+             {"index": "equities", "symbol": symbol, "period": "Quarterly", "from_date": frm,
+              "to_date": to.strftime("%d-%m-%Y")}]
     try:
-        s.get("https://www.nseindia.com/", timeout=30)
-        r = s.get("https://www.nseindia.com/api/corporates-financial-results",
-                  params={"index": "equities", "symbol": symbol, "period": "Quarterly"}, timeout=60)
-        return r.json() if r.ok else None
-    except (requests.RequestException, json.JSONDecodeError):
+        home = s.get("https://www.nseindia.com/", timeout=30)
+        s.get("https://www.nseindia.com/companies-listing/corporate-filings-financial-results", timeout=30)
+    except requests.RequestException as e:
+        print(f"  {symbol}: home page failed: {e}", flush=True)
         return None
+    for params in tries:
+        try:
+            r = s.get("https://www.nseindia.com/api/corporates-financial-results", params=params, timeout=60)
+            if r.ok:
+                return r.json()
+            print(f"  {symbol}: HTTP {r.status_code} (home {home.status_code}, cookies {len(s.cookies)}): "
+                  f"{r.text[:150]!r}", flush=True)
+        except (requests.RequestException, json.JSONDecodeError) as e:
+            print(f"  {symbol}: {type(e).__name__}: {str(e)[:150]}", flush=True)
+    return None
 
 
 def pick(field_names, row):
