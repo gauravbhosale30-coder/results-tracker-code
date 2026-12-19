@@ -1,0 +1,37 @@
+name: Daily NSE closing prices
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"   # 19:00 IST, after NSE publishes the bhavcopy
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Trading day YYYYMMDD (blank = latest)"
+        default: ""
+concurrency: prices
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - run: python fetch_prices.py
+        env:
+          DATE: ${{ inputs.date }}
+      - name: Save to the private data repo
+        run: |
+          cd data
+          git config user.name "tracker-bot"
+          git config user.email "tracker-bot@users.noreply.github.com"
+          git add prices
+          git commit -m "Prices $(date -u +%F)" || echo "No changes"
+          git pull --rebase
+          git push
