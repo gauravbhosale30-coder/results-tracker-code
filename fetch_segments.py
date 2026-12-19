@@ -361,7 +361,9 @@ def run_one(n, c):
         if not body.lstrip().startswith(b"<"):
             continue
         pdf = x.get("pdf_attach") or ""
-        if PDF and not (isinstance(pdf, str) and pdf.lower().startswith("http")):
+        if not isinstance(pdf, str) or pdf.lower().endswith("/null") or not pdf.lower().endswith((".pdf", ".zip")):
+            pdf = ""                                     # NSE fills an empty attachment as ".../corporate/null"
+        if PDF and not pdf:
             pdf = results_pdf(code, x.get("broadcast_Date") or "")
         if PDF and pdf and not os.path.exists(f"{OUT}/pdf/{code}.txt"):
             save_pdf_pages(code, "", pdf)
