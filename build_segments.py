@@ -51,7 +51,7 @@ for f in facts:
     if f["element"] == "DescriptionOfReportableSegment" and f["value"]:
         names.setdefault(key, f["value"].strip())
     elif f["element"] in METRICS:
-        p = per or ("q" if f["instant"] == QTR[1] or f["end"] == QTR[1] else None)
+        p = per or ("q" if f["instant"] == QTR[1] else None)   # balances are as-at; never a Jan-Jun flow
         if p:
             vals[key + (METRICS[f["element"]],)][p] = num(f["value"])
 

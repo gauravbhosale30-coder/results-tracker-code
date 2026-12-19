@@ -39,6 +39,10 @@ jobs:
         if: always()
         env:
           FY: "26"   # change when FY27 tables exist
+      - run: python map_segments.py || echo "Mapping skipped (needs the FY quarters table)"
+        if: always()
+        env:
+          FY: "26"
       - name: Save segment data to the private data repo
         if: always()
         run: |
