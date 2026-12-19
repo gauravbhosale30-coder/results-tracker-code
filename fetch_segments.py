@@ -115,8 +115,9 @@ def nse_integrated(symbol):
                 seen = [x.get("qe_Date") for x in items[:6]]
                 items = [x for x in items if is_period(x.get("qe_Date")) or
                          any(is_period(v) for v in x.values())]
-                if not items and len(PROBED) < 3:
-                    print(f"  {symbol}: no row for {PERIOD_END}; first qe_Date values {seen}", flush=True)
+                if not items and (len(PROBED) < 3 or CODES):
+                    print(f"  {symbol}: no row for {PERIOD_END}; {len(j if isinstance(j, list) else j.get('data', []))} rows, "
+                          f"first qe_Date values {seen}", flush=True)
             if len(PROBED) < 3:
                 PROBED.append(1)
                 print(f"  {symbol}: integrated ok params={list(params)} rows={len(items)} "
@@ -124,6 +125,27 @@ def nse_integrated(symbol):
             if items:
                 return items
     return "BLOCKED" if blocked else None
+
+
+PDF = os.environ.get("PDF") == "1"
+
+
+def save_pdf_pages(code, basis, url):
+    """With PDF=1: keep the text of the results PDF's segment pages, to check the XBRL against the filing itself."""
+    import subprocess, tempfile
+    try:
+        r = s.get(url, timeout=90)
+    except requests.RequestException:
+        return
+    if not (r.ok and r.content[:4] == b"%PDF"):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        open(f"{d}/f.pdf", "wb").write(r.content)
+        txt = subprocess.run(["pdftotext", "-layout", f"{d}/f.pdf", "-"], capture_output=True, text=True,
+                             errors="replace").stdout
+    pages = [f"--- page {i + 1} ---\n{p}" for i, p in enumerate(txt.split("\f")) if re.search(r"segment", p, re.I)]
+    os.makedirs(f"{OUT}/pdf", exist_ok=True)
+    open(f"{OUT}/pdf/{code}_{basis}.txt", "w", encoding="utf-8").write(f"Source: {url}\n\n" + "\n\n".join(pages))
 
 
 def xml_links(x):
@@ -207,7 +229,7 @@ def parse_xbrl(xml_bytes):
         c = ctx[cref]
         # keep segment-table facts only: the reportable-segment axis, and company totals for checking.
         # (Other dimensions - OCI items, other-expense lines - made the file too big for GitHub.)
-        if not ("ReportableSegment" in c["dims"] or (el in TOTALS and not c["dims"])):
+        if not ("ReportableSegment" in c["dims"] or (not c["dims"] and (el in TOTALS or "egment" in el))):
             continue
         v = (e.text or "").strip()
         if re.search(r"description|name", el, re.I) and "segment" in el.lower():
@@ -296,6 +318,9 @@ def run_one(n, c):
             body = b""
         if not body.lstrip().startswith(b"<"):
             continue
+        pdf = x.get("pdf_attach") or ""
+        if PDF and isinstance(pdf, str) and pdf.lower().startswith("http"):
+            save_pdf_pages(code, basis, pdf)
         try:
             fs = parse_xbrl(body)
         except ET.ParseError as e:
@@ -323,7 +348,7 @@ def run_one(n, c):
 
 
 for n, c in enumerate(targets, 1):
-    if log.get(c["Code"], {}).get("status") not in DONE:
+    if CODES or log.get(c["Code"], {}).get("status") not in DONE:      # named codes are always refetched
         run_one(n, c)
 again = [c for c in targets if log.get(c["Code"], {}).get("status") == "nse_blocked"]
 if again:                                            # second, slower pass over the ones NSE turned away

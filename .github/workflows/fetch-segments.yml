@@ -11,6 +11,9 @@ on:
       limit:
         description: "Stop after this many companies (0 = no limit)"
         default: "0"
+      pdf:
+        description: "Also save the results PDF's segment pages (1 = yes)"
+        default: "0"
 jobs:
   fetch:
     runs-on: ubuntu-latest
@@ -25,12 +28,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+        if: inputs.pdf == '1'
       - run: pip install requests
       - run: python fetch_segments.py
         env:
           PERIOD_END: ${{ inputs.period_end }}
           CODES: ${{ inputs.codes }}
           LIMIT: ${{ inputs.limit }}
+          PDF: ${{ inputs.pdf }}
       - run: python build_segments.py
         if: always()
         env:

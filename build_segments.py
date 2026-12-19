@@ -44,8 +44,9 @@ for f in facts:
     m = re.search(r"(ReportableSegments\d+Member)", f["dims"])
     per = "q" if (f["start"], f["end"]) == QTR else "ytd" if (f["start"], f["end"]) == YTD else None
     if not m:
-        if not f["dims"] and f["element"] == "RevenueFromOperations" and per:
-            totals[(f["code"], f["basis"])][per] = num(f["value"])
+        if not f["dims"] and per and f["element"] in ("RevenueFromOperations", "InterSegmentRevenue",
+                                                      "SegmentRevenueFromOperations"):
+            totals[(f["code"], f["basis"])][f"{f['element']}:{per}"] = num(f["value"])
         continue
     key = (f["code"], f["basis"], m.group(1))
     if f["element"] == "DescriptionOfReportableSegment" and f["value"]:
@@ -83,14 +84,19 @@ for r in rows:
 codes = sorted({(f["code"], f["basis"]) for f in facts})
 with open(f"{DIR}/_checks.csv", "w", newline="", encoding="utf-8") as fh:
     w = csv.writer(fh)
-    w.writerow(["code", "basis", "segments", "segment_revenue_sum", "company_revenue", "gap_pct", "flag"])
+    w.writerow(["code", "basis", "segments", "segment_revenue_sum", "inter_segment", "company_revenue", "gap_pct",
+                "net_gap_pct", "flag"])
     for k in codes:
-        tot = totals[k].get("q")
+        t = totals[k]
+        tot = t.get("RevenueFromOperations:q") or t.get("SegmentRevenueFromOperations:q")
+        inter = abs(t.get("InterSegmentRevenue:q") or 0)
         n = seg_n.get(k, 0)
         s = seg_sum.get(k)
         gap = round(100 * (s - tot) / tot, 1) if (s and tot) else ""
+        net = round(100 * (s - inter - tot) / tot, 1) if (s and tot) else ""
         flag = ("single segment (no segment table)" if n == 0 else
-                "check: segments exceed revenue by >15% (inter-segment sales?)" if gap != "" and gap > 15 else
-                "check: segments below revenue by >5%" if gap != "" and gap < -5 else "")
-        w.writerow([k[0], k[1], n, s or "", tot or "", gap, flag])
+                "" if net == "" or abs(net) <= 5 else
+                "check: segments exceed revenue by >5% after inter-segment sales" if net > 5 else
+                "check: segments below revenue by >5%")
+        w.writerow([k[0], k[1], n, s or "", inter or "", tot or "", gap, net, flag])
 print(f"{len(rows)} rows, {len({(r['code']) for r in rows})} companies with segments, of {len({k[0] for k in codes})}")
