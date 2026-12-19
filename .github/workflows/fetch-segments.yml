@@ -42,11 +42,11 @@ jobs:
         env:
           PERIOD_END: ${{ inputs.period_end }}
       - run: python combine_segments.py || echo "Need both the Q2 and Q4 tables for a year; skipped"
-        if: always()
+        if: always() && inputs.period_end != '30-09-2026'
         env:
           FY: "26"   # change when FY27 tables exist
       - run: python map_segments.py || echo "Mapping skipped (needs the FY quarters table)"
-        if: always()
+        if: always() && inputs.period_end != '30-09-2026'
         env:
           FY: "26"
       - name: Save segment data to the private data repo
