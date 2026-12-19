@@ -142,9 +142,13 @@ def results_pdf(code, broadcast):
         r = s.get("https://www.nseindia.com/api/corporate-announcements",
                   params={"index": "equities", "symbol": code, "from_date": day, "to_date": day}, timeout=60)
         items = r.json() if r.ok else []
-    except (requests.RequestException, json.JSONDecodeError):
+    except (requests.RequestException, json.JSONDecodeError) as e:
+        print(f"  {code}: announcements for {day} failed: {type(e).__name__}", flush=True)
         return ""
-    for f in items if isinstance(items, list) else []:
+    items = items if isinstance(items, list) else items.get("data", []) if isinstance(items, dict) else []
+    print(f"  {code}: {len(items)} announcements on {day}: "
+          f"{[str(f.get('desc', ''))[:40] for f in items][:6]}", flush=True)
+    for f in items:
         desc = f"{f.get('desc', '')} {f.get('attchmntText', '')}"
         url = f.get("attchmntFile") or ""
         if url.lower().endswith(".pdf") and re.search(r"financial result|outcome of board|results", desc, re.I):
