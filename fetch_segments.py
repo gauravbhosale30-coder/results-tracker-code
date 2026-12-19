@@ -53,25 +53,46 @@ s.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537
                   "Accept": "application/json, text/plain, */*", "Referer": "https://www.nseindia.com/"})
 
 
+PROBED = []
+
+
 def nse_integrated(symbol):
     """Since the Dec 2024 quarter, results are filed as SEBI 'Integrated Filing (Financials)' and listed here,
     not in corporates-financial-results. Returns the list for this period, or None."""
     period = datetime.strptime(PERIOD_END, "%d-%m-%Y").strftime("%d-%b-%Y")
+    base = {"index": "equities", "type": "Integrated Filing- Financials", "symbol": symbol}
+    tries = [dict(base, period_ended=period, page=1, size=50), dict(base, page=1, size=50), dict(base)]
     try:
         s.get("https://www.nseindia.com/", timeout=30)
         s.get(f"https://www.nseindia.com/companies-listing/corporate-integrated-filing?symbol={symbol}", timeout=30)
-        r = s.get("https://www.nseindia.com/api/integrated-filing-results",
-                  params={"index": "equities", "type": "Integrated Filing- Financials", "page": 1, "size": 50,
-                          "symbol": symbol, "period_ended": period}, timeout=60)
-        if not r.ok:
-            print(f"  {symbol}: integrated HTTP {r.status_code}: {r.text[:150]!r}", flush=True)
-            return None
-        j = r.json()
-    except (requests.RequestException, json.JSONDecodeError) as e:
-        print(f"  {symbol}: integrated {type(e).__name__}: {str(e)[:150]}", flush=True)
+    except requests.RequestException as e:
+        print(f"  {symbol}: integrated page failed: {e}", flush=True)
         return None
-    items = j if isinstance(j, list) else j.get("data", []) if isinstance(j, dict) else []
-    return items
+    for params in tries:
+        try:
+            r = s.get("https://www.nseindia.com/api/integrated-filing-results", params=params, timeout=60)
+        except requests.RequestException as e:
+            print(f"  {symbol}: integrated {type(e).__name__}: {str(e)[:150]}", flush=True)
+            continue
+        try:
+            j = r.json()
+        except json.JSONDecodeError:
+            if len(PROBED) < 3:                      # show what came back instead of JSON, a few times
+                PROBED.append(1)
+                print(f"  {symbol}: integrated HTTP {r.status_code} {r.headers.get('content-type')} "
+                      f"params={list(params)} body={r.text[:300]!r}", flush=True)
+            continue
+        items = j if isinstance(j, list) else j.get("data", []) if isinstance(j, dict) else []
+        if items:
+            if "period_ended" not in params:         # filter ourselves when NSE ignored the period
+                items = [x for x in items if any(str(v)[:11] in END_DATES for v in x.values())] or []
+            if len(PROBED) < 3:
+                PROBED.append(1)
+                print(f"  {symbol}: integrated ok params={list(params)} rows={len(items)} "
+                      f"keys={list((j if isinstance(j, list) else j.get('data', [{}]))[0].keys())[:30]}", flush=True)
+            if items:
+                return items
+    return None
 
 
 def xml_links(x):
