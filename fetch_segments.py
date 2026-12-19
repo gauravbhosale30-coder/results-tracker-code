@@ -130,6 +130,28 @@ def nse_integrated(symbol):
 PDF = os.environ.get("PDF") == "1"
 
 
+def results_pdf(code, broadcast):
+    """The results PDF itself: the integrated row's pdf_attach is usually empty, so look in the company's
+    announcements on the day of the filing for 'financial results' / 'outcome of board meeting'."""
+    try:
+        d = datetime.strptime(broadcast[:11], "%d-%b-%Y")
+    except ValueError:
+        return ""
+    day = d.strftime("%d-%m-%Y")
+    try:
+        r = s.get("https://www.nseindia.com/api/corporate-announcements",
+                  params={"index": "equities", "symbol": code, "from_date": day, "to_date": day}, timeout=60)
+        items = r.json() if r.ok else []
+    except (requests.RequestException, json.JSONDecodeError):
+        return ""
+    for f in items if isinstance(items, list) else []:
+        desc = f"{f.get('desc', '')} {f.get('attchmntText', '')}"
+        url = f.get("attchmntFile") or ""
+        if url.lower().endswith(".pdf") and re.search(r"financial result|outcome of board|results", desc, re.I):
+            return url
+    return ""
+
+
 def save_pdf_pages(code, basis, url):
     """With PDF=1: keep the text of the results PDF's segment pages, to check the XBRL against the filing itself."""
     import subprocess, tempfile
@@ -145,7 +167,7 @@ def save_pdf_pages(code, basis, url):
                              errors="replace").stdout
     pages = [f"--- page {i + 1} ---\n{p}" for i, p in enumerate(txt.split("\f")) if re.search(r"segment", p, re.I)]
     os.makedirs(f"{OUT}/pdf", exist_ok=True)
-    open(f"{OUT}/pdf/{code}_{basis}.txt", "w", encoding="utf-8").write(f"Source: {url}\n\n" + "\n\n".join(pages))
+    open(f"{OUT}/pdf/{code}{'_' + basis if basis else ''}.txt", "w", encoding="utf-8").write(f"Source: {url}\n\n" + "\n\n".join(pages))
 
 
 def xml_links(x):
@@ -319,8 +341,10 @@ def run_one(n, c):
         if not body.lstrip().startswith(b"<"):
             continue
         pdf = x.get("pdf_attach") or ""
-        if PDF and isinstance(pdf, str) and pdf.lower().startswith("http"):
-            save_pdf_pages(code, basis, pdf)
+        if PDF and not (isinstance(pdf, str) and pdf.lower().startswith("http")):
+            pdf = results_pdf(code, x.get("broadcast_Date") or "")
+        if PDF and pdf and not os.path.exists(f"{OUT}/pdf/{code}.txt"):
+            save_pdf_pages(code, "", pdf)
         try:
             fs = parse_xbrl(body)
         except ET.ParseError as e:
