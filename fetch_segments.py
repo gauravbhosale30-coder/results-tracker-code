@@ -128,6 +128,7 @@ def nse_integrated(symbol):
 
 
 PDF = os.environ.get("PDF") == "1"
+pdf_done = set()
 
 
 def results_pdf(code, broadcast):
@@ -376,8 +377,9 @@ def run_one(n, c):
             pdf = ""                                     # NSE fills an empty attachment as ".../corporate/null"
         if PDF and not pdf:
             pdf = results_pdf(code, x.get("broadcast_Date") or "")
-        if PDF and pdf and not os.path.exists(f"{OUT}/pdf/{code}.txt"):
+        if PDF and pdf and code not in pdf_done:
             save_pdf_pages(code, "", pdf)
+            pdf_done.add(code)
         try:
             fs = parse_xbrl(body)
         except ET.ParseError as e:
