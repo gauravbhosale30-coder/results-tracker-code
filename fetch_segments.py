@@ -88,6 +88,13 @@ def nse_integrated(symbol):
         except requests.RequestException as e:
             print(f"  {symbol}: integrated {type(e).__name__}: {str(e)[:150]}", flush=True)
             continue
+        if "html" in r.headers.get("content-type", "") and params is tries[0]:
+            time.sleep(8)                            # NSE's bot page: wait, refresh cookies, ask once more
+            try:
+                s.get("https://www.nseindia.com/", timeout=30)
+                r = s.get("https://www.nseindia.com/api/integrated-filing-results", params=params, timeout=60)
+            except requests.RequestException:
+                pass
         try:
             j = r.json()
         except json.JSONDecodeError:

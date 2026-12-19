@@ -31,6 +31,10 @@ jobs:
           PERIOD_END: ${{ inputs.period_end }}
           CODES: ${{ inputs.codes }}
           LIMIT: ${{ inputs.limit }}
+      - run: python build_segments.py
+        if: always()
+        env:
+          PERIOD_END: ${{ inputs.period_end }}
       - name: Save segment data to the private data repo
         if: always()
         run: |
