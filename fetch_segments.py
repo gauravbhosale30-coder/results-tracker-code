@@ -46,7 +46,21 @@ LOG = f"{OUT}/_log.csv"
 FACTS = f"{OUT}/facts.csv"
 LOG_FIELDS = ["code", "status", "basis", "filed", "xbrl", "segment_facts", "segments", "periods", "note"]
 FACT_FIELDS = ["code", "basis", "element", "start", "end", "instant", "segment", "dims", "value", "unit", "context"]
-END_DATES = {datetime.strptime(PERIOD_END, "%d-%m-%Y").strftime(f) for f in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d")}
+END_DATE = datetime.strptime(PERIOD_END, "%d-%m-%Y").date()
+END_DATES = {END_DATE.strftime(f) for f in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d")}
+
+
+def is_period(v):
+    """True if a value names the period end, whatever date format NSE used (30-SEP-2025, 2025-09-30 ...)."""
+    v = str(v or "").strip()[:11]
+    for f in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(v.title() if "%b" in f else v, f).date() == END_DATE
+        except ValueError:
+            pass
+    return False
+
+
 
 s = requests.Session()
 s.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
@@ -61,7 +75,7 @@ def nse_integrated(symbol):
     not in corporates-financial-results. Returns the list for this period, or None."""
     period = datetime.strptime(PERIOD_END, "%d-%m-%Y").strftime("%d-%b-%Y")
     base = {"index": "equities", "type": "Integrated Filing- Financials", "symbol": symbol}
-    tries = [dict(base, period_ended=period, page=1, size=50), dict(base, page=1, size=50), dict(base)]
+    tries = [dict(base, page=1, size=50), dict(base)]   # period_ended answers an HTML page; filter here
     try:
         s.get("https://www.nseindia.com/", timeout=30)
         s.get(f"https://www.nseindia.com/companies-listing/corporate-integrated-filing?symbol={symbol}", timeout=30)
@@ -85,7 +99,11 @@ def nse_integrated(symbol):
         items = j if isinstance(j, list) else j.get("data", []) if isinstance(j, dict) else []
         if items:
             if "period_ended" not in params:         # filter ourselves when NSE ignored the period
-                items = [x for x in items if any(str(v)[:11] in END_DATES for v in x.values())] or []
+                seen = [x.get("qe_Date") for x in items[:6]]
+                items = [x for x in items if is_period(x.get("qe_Date")) or
+                         any(is_period(v) for v in x.values())]
+                if not items and len(PROBED) < 3:
+                    print(f"  {symbol}: no row for {PERIOD_END}; first qe_Date values {seen}", flush=True)
             if len(PROBED) < 3:
                 PROBED.append(1)
                 print(f"  {symbol}: integrated ok params={list(params)} rows={len(items)} "
@@ -229,7 +247,7 @@ for n, c in enumerate(targets, 1):
         json.dump(items[:3], open(f"{OUT}/_api_sample.json", "w"), indent=1)
         sample_saved = True
     if integrated:       # the API already filtered by period; keep rows that name it if any do
-        dated = [x for x in items if any(str(v)[:11] in END_DATES for v in x.values())]
+        dated = [x for x in items if is_period(x.get("qe_Date")) or any(is_period(v) for v in x.values())]
         hits = dated or items
     else:
         hits = [x for x in items if pick(["toDate", "to_date", "period_end"], x) in END_DATES]
