@@ -8,7 +8,6 @@ give all four quarters.
 PERIOD_END=30-09-2025 (default: Q2 FY26).  CODES=A,B (blank = whole tracking list).  LIMIT=n.
 
 Reads  data/value_chain_leaders.csv
-Writes data/segments/<QUARTER>/raw/<CODE>_<cons|std>.xml   the filing's XBRL as NSE serves it
        data/segments/<QUARTER>/facts.csv                    every segment fact (long format)
        data/segments/<QUARTER>/_log.csv                     one row per company: what was found
        data/segments/<QUARTER>/_api_sample.json             first API answer, for checking field names
@@ -82,21 +81,28 @@ def nse_integrated(symbol):
     except requests.RequestException as e:
         print(f"  {symbol}: integrated page failed: {e}", flush=True)
         return None
+    blocked = True
     for params in tries:
         try:
             r = s.get("https://www.nseindia.com/api/integrated-filing-results", params=params, timeout=60)
         except requests.RequestException as e:
             print(f"  {symbol}: integrated {type(e).__name__}: {str(e)[:150]}", flush=True)
             continue
-        if "html" in r.headers.get("content-type", "") and params is tries[0]:
-            time.sleep(8)                            # NSE's bot page: wait, refresh cookies, ask once more
+        for wait in (15, 45):                        # NSE's bot page: back off, refresh cookies, ask again
+            if "html" not in r.headers.get("content-type", "") or params is not tries[0]:
+                break
+            time.sleep(wait)
             try:
+                s.cookies.clear()
                 s.get("https://www.nseindia.com/", timeout=30)
+                s.get(f"https://www.nseindia.com/companies-listing/corporate-integrated-filing?symbol={symbol}",
+                      timeout=30)
                 r = s.get("https://www.nseindia.com/api/integrated-filing-results", params=params, timeout=60)
             except requests.RequestException:
-                pass
+                break
         try:
             j = r.json()
+            blocked = False
         except json.JSONDecodeError:
             if len(PROBED) < 3:                      # show what came back instead of JSON, a few times
                 PROBED.append(1)
@@ -117,7 +123,7 @@ def nse_integrated(symbol):
                       f"keys={list((j if isinstance(j, list) else j.get('data', [{}]))[0].keys())[:30]}", flush=True)
             if items:
                 return items
-    return None
+    return "BLOCKED" if blocked else None
 
 
 def xml_links(x):
@@ -199,7 +205,9 @@ def parse_xbrl(xml_bytes):
             continue
         el = local(e.tag)
         c = ctx[cref]
-        if not ("segment" in el.lower() or c["dims"] or el in TOTALS):
+        # keep segment-table facts only: the reportable-segment axis, and company totals for checking.
+        # (Other dimensions - OCI items, other-expense lines - made the file too big for GitHub.)
+        if not ("ReportableSegment" in c["dims"] or (el in TOTALS and not c["dims"])):
             continue
         v = (e.text or "").strip()
         if re.search(r"description|name", el, re.I) and "segment" in el.lower():
@@ -218,7 +226,7 @@ rows = list(csv.DictReader(open("data/value_chain_leaders.csv", encoding="utf-8"
 targets = [r for r in rows if r["Code"] in CODES] if CODES else rows
 if LIMIT:
     targets = targets[:LIMIT]
-os.makedirs(RAW, exist_ok=True)
+os.makedirs(OUT, exist_ok=True)
 
 log = {}
 if os.path.exists(LOG):
@@ -231,22 +239,33 @@ done_now = set()
 sample_saved = os.path.exists(f"{OUT}/_api_sample.json")
 refusals = 0
 
-for n, c in enumerate(targets, 1):
+INTEGRATED_ERA = END_DATE >= datetime(2024, 12, 31).date()   # results filed as integrated filings
+DONE = {"saved", "single_segment_or_none", "not_on_nse"}
+
+
+def run_one(n, c):
+    global refusals, new_facts, sample_saved
     code = c["Code"]
-    if log.get(code, {}).get("status") == "saved":
-        continue
     if code.isdigit():
         log[code] = dict(code=code, status="not_on_nse", note="BSE-only code; NSE has no filings")
-        continue
-    data = None if refusals >= 3 else nse_integrated(code)
+        return
+    data = nse_integrated(code)
+    if data == "BLOCKED":
+        log[code] = dict(code=code, status="nse_blocked", note="NSE answered its bot page; rerun picks it up")
+        print(f"{n}/{len(targets)} {code}: NSE blocked", flush=True)
+        return
     integrated = bool(data)
     if not integrated:
+        if INTEGRATED_ERA:
+            log[code] = dict(code=code, status="no_filing", note=f"no integrated filing for {PERIOD_END}")
+            print(f"{n}/{len(targets)} {code}: no filing", flush=True)
+            return
         data = None if refusals >= 3 else nse_results(code)
     refusals = refusals + 1 if data is None else 0
     if data is None:
         log[code] = dict(code=code, status="nse_refused", note="NSE refused or answered non-JSON")
         print(f"{n}/{len(targets)} {code}: NSE refused", flush=True)
-        continue
+        return
     items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
     if integrated and not os.path.exists(f"{OUT}/_api_sample_integrated.json"):
         json.dump(items[:3], open(f"{OUT}/_api_sample_integrated.json", "w"), indent=1)
@@ -261,7 +280,7 @@ for n, c in enumerate(targets, 1):
     if not hits:
         log[code] = dict(code=code, status="no_filing", note=f"{len(items)} filings listed, none for {PERIOD_END}")
         print(f"{n}/{len(targets)} {code}: no filing", flush=True)
-        continue
+        return
     got = []
     for x in hits:
         cons = pick(["consolidated", "Consolidated"], x) or " ".join(
@@ -277,7 +296,6 @@ for n, c in enumerate(targets, 1):
             body = b""
         if not body.lstrip().startswith(b"<"):
             continue
-        open(f"{RAW}/{code}_{basis}.xml", "wb").write(body)
         try:
             fs = parse_xbrl(body)
         except ET.ParseError as e:
@@ -291,7 +309,7 @@ for n, c in enumerate(targets, 1):
         if log.get(code, {}).get("status") != "xbrl_bad":
             log[code] = dict(code=code, status="no_xbrl", note=f"{len(hits)} filings for {PERIOD_END}, no XBRL link")
         print(f"{n}/{len(targets)} {code}: no XBRL", flush=True)
-        continue
+        return
     done_now.add(code)
     basis, filed, url, fs = next((g for g in got if g[0] == "cons"), got[0])
     segs = sorted({f["segment"] for f in fs if f["segment"]})
@@ -300,7 +318,20 @@ for n, c in enumerate(targets, 1):
                      filed=filed, xbrl=url, segment_facts=len(fs), segments=" | ".join(segs)[:400],
                      periods=" | ".join(periods)[:300], note="")
     print(f"{n}/{len(targets)} {code}: {len(fs)} segment facts, {len(segs)} segments", flush=True)
-    time.sleep(1)
+    time.sleep(2)
+
+
+
+for n, c in enumerate(targets, 1):
+    if log.get(c["Code"], {}).get("status") not in DONE:
+        run_one(n, c)
+again = [c for c in targets if log.get(c["Code"], {}).get("status") == "nse_blocked"]
+if again:                                            # second, slower pass over the ones NSE turned away
+    print(f"Second pass: {len(again)} companies", flush=True)
+    time.sleep(60)
+    for n, c in enumerate(again, 1):
+        run_one(n, c)
+        time.sleep(4)
 
 keep = [f for f in old_facts if f["code"] not in done_now] + new_facts
 with open(FACTS, "w", newline="", encoding="utf-8") as fh:
