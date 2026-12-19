@@ -58,9 +58,9 @@ def nse_results(symbol):
     Tries the plain call, then the dated form; prints why a call failed so a block shows in the log."""
     d = datetime.strptime(PERIOD_END, "%d-%m-%Y")
     frm, to = d.replace(day=1).strftime("01-%m-%Y"), datetime(d.year + (d.month + 3 > 12), (d.month + 3 - 1) % 12 + 1, 28)
-    tries = [{"index": "equities", "symbol": symbol, "period": "Quarterly"},
-             {"index": "equities", "symbol": symbol, "period": "Quarterly", "from_date": frm,
-              "to_date": to.strftime("%d-%m-%Y")}]
+    tries = [{"index": "equities", "symbol": symbol, "period": "Quarterly", "from_date": frm,   # the plain call
+              "to_date": to.strftime("%d-%m-%Y")},                                         # lists only old filings
+             {"index": "equities", "symbol": symbol, "period": "Quarterly"}]
     try:
         home = s.get("https://www.nseindia.com/", timeout=30)
         s.get("https://www.nseindia.com/companies-listing/corporate-filings-financial-results", timeout=30)
@@ -71,7 +71,11 @@ def nse_results(symbol):
         try:
             r = s.get("https://www.nseindia.com/api/corporates-financial-results", params=params, timeout=60)
             if r.ok:
-                return r.json()
+                j = r.json()
+                items = j if isinstance(j, list) else j.get("data", []) if isinstance(j, dict) else []
+                if any(x.get("toDate") in END_DATES for x in items) or params is tries[-1]:
+                    return j
+                continue
             print(f"  {symbol}: HTTP {r.status_code} (home {home.status_code}, cookies {len(s.cookies)}): "
                   f"{r.text[:150]!r}", flush=True)
         except (requests.RequestException, json.JSONDecodeError) as e:
