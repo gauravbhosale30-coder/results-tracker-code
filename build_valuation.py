@@ -21,7 +21,8 @@ for p in glob.glob("data/fin/*.csv"):
 
 out = []
 for sym in sorted({k[0] for k in rows}):
-    basis = "consolidated" if (sym, "consolidated") in rows else "standalone"
+    latest = lambda b: max((r["end"] for r in rows.get((sym, b), []) if r["instant"] == "0"), default="")
+    basis = "consolidated" if latest("consolidated") >= latest("standalone") and (sym, "consolidated") in rows else "standalone"
     rs = rows[(sym, basis)]
     pr = price.get(sym)
     q = {}
