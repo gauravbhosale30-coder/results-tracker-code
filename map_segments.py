@@ -203,6 +203,18 @@ def quarter_logs(qn):
 
 
 logs = {qn: quarter_logs(qn) for qn in (1, 2, 3, 4)}
+# Figures read by hand from a results PDF where the XBRL is missing or wrong: code,quarter,segment,metric,value,source
+# (value in rupees; quarter as Q1..Q4). These replace the XBRL figure for that quarter.
+MANUAL = {}
+if os.path.exists(f"{D}/manual_values.csv"):
+    for r in csv.DictReader(open(f"{D}/manual_values.csv", encoding="utf-8")):
+        MANUAL.setdefault((r["code"], int(r["quarter"][1])), []).append(r)
+ytd2 = {}                                                   # Q2 filing's half-year figure, for Q1 = H1 - Q2
+if os.path.exists(f"{D}/Q2FY{FY}/segments.csv"):
+    for r in csv.DictReader(open(f"{D}/Q2FY{FY}/segments.csv", encoding="utf-8")):
+        if r["kind"] == "segment" and r["metric"] in ("revenue", "result"):
+            ytd2[(r["code"], r["basis"], r["metric"], " ".join(words(r["segment"])) or r["segment"].lower())] = (
+                num(r[f"YTD_Q2FY{FY}"]), num(r[f"Q2FY{FY}"]))
 CAL = set()
 p2 = f"{D}/Q2FY{FY}/facts.csv"
 if os.path.exists(p2):
@@ -234,8 +246,24 @@ for code in sorted(DIRECT):
     notes = []
     series = {}                                             # (metric, key) -> {"segment", qn: value}
     for qn in (1, 2, 3, 4):
+        if (code, qn) in MANUAL:                            # hand-read from the results PDF
+            for r in MANUAL[(code, qn)]:
+                key = (r["metric"], " ".join(words(r["segment"])) or r["segment"].lower())
+                series.setdefault(key, {"segment": r["segment"]})[qn] = num(r["value"])
+            notes.append(f"Q{qn}: read from the results PDF ({MANUAL[(code, qn)][0].get('source', '')[:80]})")
+            continue
         b = perq.get((code, qn), {})
         basis = "cons" if b.get("cons") else "std" if b.get("std") else None
+        if not basis and qn == 1 and CAL.isdisjoint({code}):     # no Jun filing: Q1 = H1 - Q2 from the Q2 filing
+            got1 = False
+            for (c2, b2, metric, key), (h1, q2) in ytd2.items():
+                if c2 == code and b2 == ("cons" if any(k[1] == "cons" for k in ytd2 if k[0] == code) else "std") \
+                        and h1 is not None and q2 is not None:
+                    series.setdefault((metric, key), {"segment": key})[1] = h1 - q2
+                    got1 = True
+            if got1:
+                notes.append("Q1: derived as H1 - Q2 from the Q2 filing (no Jun filing on NSE)")
+                continue
         if not basis:
             why = logs[qn].get(code, "not fetched")
             notes.append(f"Q{qn}: " + ("no segment table (single segment then)" if why == "saved" else
@@ -313,6 +341,7 @@ for code in sorted(DIRECT):
                         match="direct_quarters" + ("; " + " | ".join(notes) if notes else "")))
     gaps = [n for n in notes if "no segment table" in n or "no filing" in n or "off by 100x" in n or
             "standalone only" in n]
+    gaps = [g for g in gaps if not any(g[:3] == n[:3] and "results PDF" in n for n in notes)]
     status[code] = "; ".join(gaps) if gaps else "resolved"
     if gaps:
         maps.append(dict(code=code, basis="", metric="revenue", segment_q2="", segment_q4="", type="quarter_gap",

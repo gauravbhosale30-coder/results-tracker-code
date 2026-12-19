@@ -84,19 +84,27 @@ for r in rows:
 codes = sorted({(f["code"], f["basis"]) for f in facts})
 with open(f"{DIR}/_checks.csv", "w", newline="", encoding="utf-8") as fh:
     w = csv.writer(fh)
-    w.writerow(["code", "basis", "segments", "segment_revenue_sum", "inter_segment", "company_revenue", "gap_pct",
-                "net_gap_pct", "flag"])
+    w.writerow(["code", "basis", "segments", "segment_revenue_sum", "inter_segment", "segment_total_filed",
+                "company_revenue", "gap_pct", "net_gap_pct", "flag"])
     for k in codes:
         t = totals[k]
-        tot = t.get("RevenueFromOperations:q") or t.get("SegmentRevenueFromOperations:q")
+        tot = t.get("RevenueFromOperations:q")
+        seg_total = t.get("SegmentRevenueFromOperations:q")        # the filing's own net segment total
         inter = abs(t.get("InterSegmentRevenue:q") or 0)
         n = seg_n.get(k, 0)
         s = seg_sum.get(k)
         gap = round(100 * (s - tot) / tot, 1) if (s and tot) else ""
-        net = round(100 * (s - inter - tot) / tot, 1) if (s and tot) else ""
-        flag = ("single segment (no segment table)" if n == 0 else
-                "" if net == "" or abs(net) <= 5 else
-                "check: segments exceed revenue by >5% after inter-segment sales" if net > 5 else
-                "check: segments below revenue by >5%")
-        w.writerow([k[0], k[1], n, s or "", inter or "", tot or "", gap, net, flag])
+        ref = seg_total or tot
+        net = round(100 * (s - inter - ref) / ref, 1) if (s and ref) else ""
+        if n == 0:
+            flag = "single segment (no segment table)"
+        elif net != "" and abs(net) > 2:
+            flag = ("check: segments minus inter-segment sales do not tie to the filing's segment total" if seg_total
+                    else "check: segments differ from revenue by >2% (no segment total filed to tie to)")
+        elif seg_total and tot and abs(seg_total - tot) / tot > 0.05:
+            flag = ("ties; segment total differs from reported revenue by "
+                    f"{round(100 * (seg_total - tot) / tot, 1)}% (gross of GST/excise, or unallocated income)")
+        else:
+            flag = ""
+        w.writerow([k[0], k[1], n, s or "", inter or "", seg_total or "", tot or "", gap, net, flag])
 print(f"{len(rows)} rows, {len({(r['code']) for r in rows})} companies with segments, of {len({k[0] for k in codes})}")
