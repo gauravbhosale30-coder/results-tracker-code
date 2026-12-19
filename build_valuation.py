@@ -37,7 +37,7 @@ for sym in sorted({k[0] for k in rows}):
         continue
     shares = f(cap["paid_up_capital"]) / f(cap["face_value"])
     mcap = f(pr["close"]) * shares
-    pat = sum(f(r.get("pat_owners")) if f(r.get("pat_owners")) is not None else (f(r.get("pat")) or 0) for r in last4)
+    pat = sum(f(r.get("pat_owners")) or f(r.get("pat")) or 0 for r in last4)   # filings tag owners' profit as 0 when not split
     ebitda = sum((f(r.get("pbt")) or 0) + (f(r.get("interest")) or 0) + (f(r.get("depreciation")) or 0)
                  - (f(r.get("other_income")) or 0) - (f(r.get("exceptional")) or 0) for r in last4)
     b = bs[-1] if bs else {}
