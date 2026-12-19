@@ -1,0 +1,213 @@
+"""Fetch segment revenue/results from quarterly results filings (NSE XBRL), one quarter-end at a time.
+
+Why filings, not decks: every company with more than one reportable segment must put a segment table
+in its quarterly results (Ind AS 108), and a reclassification restates the comparison periods. A Q2
+filing carries Q2 and Q1 (via H1), a Q4 filing carries Q4 and Q3 (via FY and 9M), so two filings a year
+give all four quarters.
+
+PERIOD_END=30-09-2025 (default: Q2 FY26).  CODES=A,B (blank = whole tracking list).  LIMIT=n.
+
+Reads  data/value_chain_leaders.csv
+Writes data/segments/<QUARTER>/raw/<CODE>_<cons|std>.xml   the filing's XBRL as NSE serves it
+       data/segments/<QUARTER>/facts.csv                    every segment fact (long format)
+       data/segments/<QUARTER>/_log.csv                     one row per company: what was found
+       data/segments/<QUARTER>/_api_sample.json             first API answer, for checking field names
+
+Resumable: a company already logged as "saved" is skipped.
+Facts are kept raw (element, period, segment member, value); the quarter split (Q1 = H1 - Q2, etc.)
+and the segment-name mapping are done in a later step, so nothing here guesses.
+"""
+import csv, json, os, re, time
+from datetime import datetime
+import xml.etree.ElementTree as ET
+
+import requests
+
+PERIOD_END = os.environ.get("PERIOD_END") or "30-09-2025"
+CODES = [c.strip() for c in (os.environ.get("CODES") or "").split(",") if c.strip()]
+LIMIT = int(os.environ.get("LIMIT") or 0)
+
+
+def quarter_label(end):
+    d = datetime.strptime(end, "%d-%m-%Y")
+    q = {6: 1, 9: 2, 12: 3, 3: 4}[d.month]
+    fy = d.year + 1 if d.month >= 4 else d.year
+    return f"Q{q}FY{fy % 100:02d}"
+
+
+assert quarter_label("30-09-2025") == "Q2FY26"
+assert quarter_label("31-03-2026") == "Q4FY26"
+assert quarter_label("30-06-2025") == "Q1FY26"
+
+QUARTER = quarter_label(PERIOD_END)
+OUT = f"data/segments/{QUARTER}"
+RAW = f"{OUT}/raw"
+LOG = f"{OUT}/_log.csv"
+FACTS = f"{OUT}/facts.csv"
+LOG_FIELDS = ["code", "status", "basis", "filed", "xbrl", "segment_facts", "segments", "periods", "note"]
+FACT_FIELDS = ["code", "basis", "element", "start", "end", "instant", "segment", "dims", "value", "unit", "context"]
+END_DATES = {datetime.strptime(PERIOD_END, "%d-%m-%Y").strftime(f) for f in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d")}
+
+s = requests.Session()
+s.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                  "Accept": "application/json, text/plain, */*", "Referer": "https://www.nseindia.com/"})
+
+
+def nse_results(symbol):
+    """NSE's list of quarterly results filings for a symbol, or None if NSE refuses."""
+    try:
+        s.get("https://www.nseindia.com/", timeout=30)
+        r = s.get("https://www.nseindia.com/api/corporates-financial-results",
+                  params={"index": "equities", "symbol": symbol, "period": "Quarterly"}, timeout=60)
+        return r.json() if r.ok else None
+    except (requests.RequestException, json.JSONDecodeError):
+        return None
+
+
+def pick(field_names, row):
+    for k in field_names:
+        if row.get(k):
+            return str(row[k])
+    return ""
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+TOTALS = {"RevenueFromOperations", "Income", "ProfitBeforeTax"}   # company totals, to check segments add up
+
+
+def parse_xbrl(xml_bytes):
+    """Every fact about a segment (element name has 'segment', or its context has a dimension), plus TOTALS."""
+    root = ET.fromstring(xml_bytes)
+    ctx = {}
+    for c in root.iter():
+        if local(c.tag) != "context":
+            continue
+        start = end = instant = ""
+        dims, member = [], ""
+        for e in c.iter():
+            t = local(e.tag)
+            if t == "startDate":
+                start = (e.text or "").strip()
+            elif t == "endDate":
+                end = (e.text or "").strip()
+            elif t == "instant":
+                instant = (e.text or "").strip()
+            elif t in ("explicitMember", "typedMember"):
+                val = (e.text or "").strip() or " ".join((x.text or "").strip() for x in e.iter() if x is not e)
+                dims.append(f"{local(e.get('dimension', ''))}={val}")
+                member = member or val
+        ctx[c.get("id")] = dict(start=start, end=end, instant=instant, dims=";".join(dims), segment=member)
+    names = {}                                   # segment names reported as text facts per context
+    facts = []
+    for e in root.iter():
+        cref = e.get("contextRef")
+        if not cref or cref not in ctx:
+            continue
+        el = local(e.tag)
+        c = ctx[cref]
+        if not ("segment" in el.lower() or c["dims"] or el in TOTALS):
+            continue
+        v = (e.text or "").strip()
+        if re.search(r"description|name", el, re.I) and "segment" in el.lower():
+            names[cref] = v
+        facts.append(dict(element=el, start=c["start"], end=c["end"], instant=c["instant"],
+                          segment=c["segment"], dims=c["dims"], value=v[:300], unit=e.get("unitRef", ""),
+                          context=cref))
+    for f in facts:                              # fill a readable segment name where the filing gives one
+        if f["context"] in names and not f["segment"]:
+            f["segment"] = names[f["context"]]
+    return facts
+
+
+# ---------- run ----------
+rows = list(csv.DictReader(open("data/value_chain_leaders.csv", encoding="utf-8")))
+targets = [r for r in rows if r["Code"] in CODES] if CODES else rows
+if LIMIT:
+    targets = targets[:LIMIT]
+os.makedirs(RAW, exist_ok=True)
+
+log = {}
+if os.path.exists(LOG):
+    log = {r["code"]: r for r in csv.DictReader(open(LOG, encoding="utf-8"))}
+old_facts = []
+if os.path.exists(FACTS):
+    old_facts = list(csv.DictReader(open(FACTS, encoding="utf-8")))
+new_facts = []
+done_now = set()
+sample_saved = os.path.exists(f"{OUT}/_api_sample.json")
+refusals = 0
+
+for n, c in enumerate(targets, 1):
+    code = c["Code"]
+    if log.get(code, {}).get("status") == "saved":
+        continue
+    if code.isdigit():
+        log[code] = dict(code=code, status="not_on_nse", note="BSE-only code; NSE has no filings")
+        continue
+    data = None if refusals >= 3 else nse_results(code)
+    refusals = refusals + 1 if data is None else 0
+    if data is None:
+        log[code] = dict(code=code, status="nse_refused", note="NSE refused or answered non-JSON")
+        print(f"{n}/{len(targets)} {code}: NSE refused", flush=True)
+        continue
+    items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+    if not sample_saved and items:
+        json.dump(items[:3], open(f"{OUT}/_api_sample.json", "w"), indent=1)
+        sample_saved = True
+    hits = [x for x in items if pick(["toDate", "to_date", "period_end"], x) in END_DATES]
+    if not hits:
+        log[code] = dict(code=code, status="no_filing", note=f"{len(items)} filings listed, none for {PERIOD_END}")
+        print(f"{n}/{len(targets)} {code}: no filing", flush=True)
+        continue
+    got = []
+    for x in hits:
+        cons = pick(["consolidated", "Consolidated"], x)
+        basis = "std" if re.search(r"non|stand", cons, re.I) else "cons"
+        url = pick(["xbrl", "xbrlFile", "xbrl_url"], x)
+        if not url.lower().startswith("http") or any(g[0] == basis for g in got):
+            continue
+        try:
+            r = s.get(url, timeout=90)
+            body = r.content if r.ok else b""
+        except requests.RequestException:
+            body = b""
+        if not body.lstrip().startswith(b"<"):
+            continue
+        open(f"{RAW}/{code}_{basis}.xml", "wb").write(body)
+        try:
+            fs = parse_xbrl(body)
+        except ET.ParseError as e:
+            log[code] = dict(code=code, status="xbrl_bad", basis=basis, xbrl=url, note=str(e)[:120])
+            continue
+        for f in fs:
+            f.update(code=code, basis=basis)
+        new_facts += fs
+        got.append((basis, pick(["filingDate", "broadCastDate", "exchdisstime"], x), url, fs))
+    if not got:
+        if log.get(code, {}).get("status") != "xbrl_bad":
+            log[code] = dict(code=code, status="no_xbrl", note=f"{len(hits)} filings for {PERIOD_END}, no XBRL link")
+        print(f"{n}/{len(targets)} {code}: no XBRL", flush=True)
+        continue
+    done_now.add(code)
+    basis, filed, url, fs = next((g for g in got if g[0] == "cons"), got[0])
+    segs = sorted({f["segment"] for f in fs if f["segment"]})
+    periods = sorted({f"{f['start']}..{f['end']}" for f in fs if f["end"]})
+    log[code] = dict(code=code, status="saved" if fs else "single_segment_or_none", basis="+".join(g[0] for g in got),
+                     filed=filed, xbrl=url, segment_facts=len(fs), segments=" | ".join(segs)[:400],
+                     periods=" | ".join(periods)[:300], note="")
+    print(f"{n}/{len(targets)} {code}: {len(fs)} segment facts, {len(segs)} segments", flush=True)
+    time.sleep(1)
+
+keep = [f for f in old_facts if f["code"] not in done_now] + new_facts
+with open(FACTS, "w", newline="", encoding="utf-8") as fh:
+    w = csv.DictWriter(fh, fieldnames=FACT_FIELDS, extrasaction="ignore")
+    w.writeheader()
+    w.writerows(sorted(keep, key=lambda f: (f["code"], f["basis"], f["element"], f["segment"], f["end"])))
+with open(LOG, "w", newline="", encoding="utf-8") as fh:
+    w = csv.DictWriter(fh, fieldnames=LOG_FIELDS, extrasaction="ignore")
+    w.writeheader()
+    w.writerows(sorted(log.values(), key=lambda r: r["code"]))
+print("Saved:", sum(1 for r in log.values() if r.get("status") == "saved"), "of", len(log))
