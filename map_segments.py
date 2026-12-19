@@ -192,9 +192,17 @@ for r in rows:                                          # new segments: fill Q3 
     if m and m["confidence"] == "medium" and not zero(r):
         out.append(dict(r, Q3=num(r["FY"]) - num(r["Q4"]), match="new_in_H2"))
 
-# Calendar-year reporters (Jan-Dec: ABB, Rain, R Systems ...): their Q2 filing's year-to-date is Jan-Sep and the Q4
-# filing is their first quarter, so H1/FY arithmetic does not apply. Take each quarter's own figure from the
-# Jun, Sep, Dec and Mar filings instead (fetch those periods for these companies).
+# DIRECT companies: every quarter's own filing was fetched (Jun, Sep, Dec, Mar), so each quarter is read as filed,
+# no H1/FY arithmetic. Used for Jan-Dec reporters (ABB, Rain, R Systems: their Q2 year-to-date is Jan-Sep) and for
+# companies the Q2/Q4 pair could not settle. Segments are traced across quarters by name, then by continuity:
+# a segment that stops and one that starts the next quarter are joined when the new figure is 0.6x-1.6x the old
+# and no other pairing fits.
+def quarter_logs(qn):
+    path = f"{D}/Q{qn}FY{FY}/_log.csv"
+    return {r["code"]: r["status"] for r in csv.DictReader(open(path, encoding="utf-8"))} if os.path.exists(path) else {}
+
+
+logs = {qn: quarter_logs(qn) for qn in (1, 2, 3, 4)}
 CAL = set()
 p2 = f"{D}/Q2FY{FY}/facts.csv"
 if os.path.exists(p2):
@@ -203,29 +211,113 @@ if os.path.exists(p2):
         if f["start"]:
             starts.setdefault(f["code"], set()).add(f["start"][5:])
     CAL = {c for c, st in starts.items() if "04-01" not in st}
-if CAL:
-    per_q = {}
-    for qn in (1, 2, 3, 4):
-        path = f"{D}/Q{qn}FY{FY}/segments.csv"
-        if not os.path.exists(path):
-            continue
+DIRECT = CAL | {c for c in logs[1] if c in logs[3]}          # Jun and Dec filings fetched for these
+
+perq = {}                                                   # (code, qn) -> {basis: [rows]}
+for qn in (1, 2, 3, 4):
+    path = f"{D}/Q{qn}FY{FY}/segments.csv"
+    if os.path.exists(path):
         for r in csv.DictReader(open(path, encoding="utf-8")):
-            if r["code"] in CAL and r["metric"] in ("revenue", "result") and r["kind"] == "segment":
-                k = (r["code"], r["basis"], r["metric"], " ".join(words(r["segment"])) or r["segment"].lower())
-                per_q.setdefault(k, {"segment": r["segment"]})[f"Q{qn}"] = num(r[f"Q{qn}FY{FY}"])
-    out = [r for r in out if r["code"] not in CAL]
-    maps = [m for m in maps if m["code"] not in CAL or m["type"] in ("zero_line",)]
-    for (code, basis, metric, _), v in sorted(per_q.items()):
-        qs = [v.get(f"Q{i}") for i in (1, 2, 3, 4)]
-        full = all(x is not None for x in qs)
-        out.append(dict(code=code, basis=basis, segment=v["segment"], metric=metric,
-                        **{f"Q{i}": ("" if qs[i - 1] is None else qs[i - 1]) for i in (1, 2, 3, 4)},
-                        FY=sum(qs) if full else "", match="calendar_year_direct" if full else "calendar_year_partial"))
-        if not full and metric == "revenue":
-            maps.append(dict(code=code, basis=basis, metric=metric, segment_q2=v["segment"], segment_q4="",
-                             type="calendar_year_gap", changed="", confidence="needs_call", derived_Q3="",
-                             note="Jan-Dec reporter; segment missing in some quarter's filing (renamed or regrouped)",
-                             source=""))
+            if r["code"] in DIRECT and r["kind"] == "segment" and r["metric"] in ("revenue", "result"):
+                perq.setdefault((r["code"], qn), {}).setdefault(r["basis"], []).append(r)
+totals = {}
+for qn in (1, 2, 3, 4):
+    path = f"{D}/Q{qn}FY{FY}/_checks.csv"
+    if os.path.exists(path):
+        for r in csv.DictReader(open(path, encoding="utf-8")):
+            totals[(r["code"], qn, r["basis"])] = num(r["company_revenue"])
+
+out = [r for r in out if r["code"] not in DIRECT]
+maps = [m for m in maps if m["code"] not in DIRECT or m["type"] == "zero_line"]
+status = {}
+for code in sorted(DIRECT):
+    notes = []
+    series = {}                                             # (metric, key) -> {"segment", qn: value}
+    for qn in (1, 2, 3, 4):
+        b = perq.get((code, qn), {})
+        basis = "cons" if b.get("cons") else "std" if b.get("std") else None
+        if not basis:
+            why = logs[qn].get(code, "not fetched")
+            notes.append(f"Q{qn}: " + ("no segment table (single segment then)" if why == "saved" else
+                                       "no filing on NSE (not listed yet, or BSE only)"))
+            continue
+        if basis == "std" and any(perq.get((code, k), {}).get("cons") for k in (1, 2, 3, 4)):
+            notes.append(f"Q{qn}: standalone only")
+        scale = 1.0
+        tc, ts = totals.get((code, qn, "cons")), totals.get((code, qn, "std"))
+        if basis == "cons" and tc and ts and 0.005 <= tc / ts <= 0.02:
+            scale = 100.0                                   # filing tagged in lakhs as rupees: off by 100x
+            notes.append(f"Q{qn}: consolidated XBRL off by 100x vs standalone; scaled x100, verify")
+        for r in b[basis]:
+            v = num(r[f"Q{qn}FY{FY}"])
+            if v is None:
+                continue
+            key = (r["metric"], " ".join(words(r["segment"])) or r["segment"].lower())
+            series.setdefault(key, {"segment": r["segment"]})[qn] = v * scale
+            series[key]["segment"] = r["segment"]           # keep the latest name
+    # join a segment that stops with one that starts right after it (revenue decides, result follows)
+    rev = {k: v for k, v in series.items() if k[0] == "revenue"}
+    ended = [k for k, v in rev.items() if max(q for q in v if q != "segment") < 4]
+    begun = [k for k, v in rev.items() if min(q for q in v if q != "segment") > 1]
+    def first(k):
+        return min(q for q in rev[k] if q != "segment")
+
+    def last(k):
+        return max(q for q in rev[k] if q != "segment")
+
+    cands = []
+    for e in ended:
+        for bkey in begun:
+            if first(bkey) != last(e) + 1 or ADMIN.search(rev[e]["segment"] + " " + rev[bkey]["segment"]):
+                continue
+            ns = name_score(rev[e]["segment"], rev[bkey]["segment"])
+            old_v, new_v = rev[e][last(e)], rev[bkey][first(bkey)]
+            ratio_ok = bool(old_v) and 0.6 <= new_v / old_v <= 1.6
+            if ns >= 0.5 or ratio_ok:
+                cands.append((ns >= 0.5, ratio_ok, ns, e, bkey))
+    used = set()
+    for by_name, ratio_ok, ns, e, bkey in sorted(cands, key=lambda c: (c[0], c[1], c[2]), reverse=True):
+        if e in used or bkey in used:
+            continue
+        if not by_name and sum(1 for c in cands if (c[3] == e or c[4] == bkey) and c[1]) > 1:
+            continue                                        # numbers fit more than one pairing: leave it
+        used.update((e, bkey))
+        old, newn, since = rev[e]["segment"], rev[bkey]["segment"], first(bkey)
+        for metric in ("revenue", "result"):
+            ek, bk = (metric, e[1]), (metric, bkey[1])
+            if ek in series and bk in series:
+                series[bk].update({q: v for q, v in series[ek].items() if q != "segment"})
+                del series[ek]
+        maps.append(dict(code=code, basis="", metric="revenue", segment_q2=old, segment_q4=newn,
+                         type="rename" if by_name else "rename_continuity", changed=f"from Q{since}",
+                         confidence="high" if (by_name and ratio_ok) else "medium", derived_Q3="",
+                         note="names match" if by_name else "figures continue across the rename", source=""))
+    tables = {qn for qn in (1, 2, 3, 4) if perq.get((code, qn))}
+    for (metric, key), v in sorted(series.items()):
+        qs = {q: v.get(q) for q in (1, 2, 3, 4)}
+        have = [q for q in qs if qs[q] is not None]
+        if metric == "revenue" and not ADMIN.search(v["segment"]) and any(qs[q] for q in have):
+            if max(have) < 4:
+                maps.append(dict(code=code, basis="", metric=metric, segment_q2=v["segment"], segment_q4="",
+                                 type="ended", changed=f"after Q{max(have)}", confidence="high", derived_Q3="",
+                                 note="segment no longer reported (sold, deconsolidated or folded into another)",
+                                 source=""))
+            if min(have) > 1 and (min(have) - 1) in tables:
+                maps.append(dict(code=code, basis="", metric=metric, segment_q2="", segment_q4=v["segment"],
+                                 type="started", changed=f"from Q{min(have)}", confidence="high", derived_Q3="",
+                                 note="first reported this quarter; earlier figures sat inside other segments",
+                                 source=""))
+        out.append(dict(code=code, basis="direct", segment=v["segment"], metric=metric,
+                        **{f"Q{q}": ("" if qs[q] is None else qs[q]) for q in (1, 2, 3, 4)},
+                        FY=sum(qs.values()) if len(have) == 4 else "",
+                        match="direct_quarters" + ("; " + " | ".join(notes) if notes else "")))
+    gaps = [n for n in notes if "no segment table" in n or "no filing" in n or "off by 100x" in n or
+            "standalone only" in n]
+    status[code] = "; ".join(gaps) if gaps else "resolved"
+    if gaps:
+        maps.append(dict(code=code, basis="", metric="revenue", segment_q2="", segment_q4="", type="quarter_gap",
+                         changed="", confidence="needs_call" if any("no filing" not in g for g in gaps) else "high",
+                         derived_Q3="", note="; ".join(gaps), source=""))
 
 cols = ["code", "basis", "metric", "segment_q2", "segment_q4", "type", "changed", "confidence", "derived_Q3", "note",
         "source"]
