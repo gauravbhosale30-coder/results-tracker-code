@@ -134,8 +134,9 @@ def results_pdf(code, broadcast):
     """The results PDF itself: the integrated row's pdf_attach is usually empty, so look in the company's
     announcements on the day of the filing for 'financial results' / 'outcome of board meeting'."""
     try:
-        d = datetime.strptime(broadcast[:11], "%d-%b-%Y")
+        d = datetime.strptime(broadcast[:11].title(), "%d-%b-%Y")
     except ValueError:
+        print(f"  {code}: results PDF: cannot read filing date {broadcast!r}", flush=True)
         return ""
     day = d.strftime("%d-%m-%Y")
     try:
@@ -161,12 +162,27 @@ def save_pdf_pages(code, basis, url):
     import subprocess, tempfile
     try:
         r = s.get(url, timeout=90)
-    except requests.RequestException:
+    except requests.RequestException as e:
+        print(f"  {code}: results PDF download failed: {type(e).__name__} {url}", flush=True)
         return
     if not (r.ok and r.content[:4] == b"%PDF"):
-        return
+        print(f"  {code}: results PDF not a PDF (HTTP {r.status_code}, starts {r.content[:8]!r}): {url}", flush=True)
+        if r.ok and r.content[:2] == b"PK":                 # a zip holding the PDF
+            import io, zipfile
+            try:
+                z = zipfile.ZipFile(io.BytesIO(r.content))
+                name = next((n for n in z.namelist() if n.lower().endswith(".pdf")), None)
+                if not name:
+                    return
+                content = z.read(name)
+            except zipfile.BadZipFile:
+                return
+        else:
+            return
+    else:
+        content = r.content
     with tempfile.TemporaryDirectory() as d:
-        open(f"{d}/f.pdf", "wb").write(r.content)
+        open(f"{d}/f.pdf", "wb").write(content)
         txt = subprocess.run(["pdftotext", "-layout", f"{d}/f.pdf", "-"], capture_output=True, text=True,
                              errors="replace").stdout
     pages = [f"--- page {i + 1} ---\n{p}" for i, p in enumerate(txt.split("\f")) if re.search(r"segment", p, re.I)]
