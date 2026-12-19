@@ -25,15 +25,17 @@ COLS = {  # our column: XBRL elements, first one found wins
     "depreciation": ["DepreciationDepletionAndAmortisationExpense"],
     "other_exp": ["OtherExpenses"],
     "exceptional": ["ExceptionalItemsBeforeTax"],
-    "pbt": ["ProfitBeforeTax", "ProfitLossBeforeTax"],
+    "pbt": ["ProfitBeforeTax", "ProfitLossBeforeTax", "ProfitLossFromOrdinaryActivitiesBeforeTax"],
+    "op_profit_bank": ["OperatingProfitBeforeProvisionAndContingencies"],
+    "provisions": ["ProvisionsOtherThanTaxAndContingencies"],
     "tax": ["TaxExpense"],
-    "pat": ["ProfitLossForPeriod"],
+    "pat": ["ProfitLossForPeriod", "ProfitLossForThePeriod", "NetProfitLossForThePeriod"],
     "pat_owners": ["ProfitOrLossAttributableToOwnersOfParent"],
     "eps": ["BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations",
             "BasicEarningsLossPerShareFromContinuingOperations", "BasicEarningsPerShareAfterExtraordinaryItems"],
-    "paid_up_capital": ["PaidUpValueOfEquityShareCapital", "EquityShareCapital"],
+    "paid_up_capital": ["PaidUpValueOfEquityShareCapital", "EquityShareCapital", "Capital"],
     "face_value": ["FaceValueOfEquityShareCapital"],
-    "other_equity": ["OtherEquity", "ReservesExcludingRevaluationReserves"],
+    "other_equity": ["OtherEquity", "ReservesExcludingRevaluationReserves", "ReservesAndSurplus"],
     "equity": ["EquityAttributableToOwnersOfParent", "Equity"],
     "borrowings_nc": ["BorrowingsNoncurrent"],
     "borrowings_c": ["BorrowingsCurrent"],
@@ -100,8 +102,10 @@ def local(t):
     return t.split("}", 1)[-1]
 
 
-def parse(raw):
+def parse(raw, dump=False):
     root = ET.fromstring(raw)
+    if dump:
+        print("  elements:", " ".join(sorted({local(e.tag) for e in root.iter() if e.get("contextRef")}))[:6000])
     ctx = {}
     for c in root.iter():
         if local(c.tag) == "context":
@@ -134,7 +138,7 @@ def main():
         merged = {}
         for url, basis in files.items():
             try:
-                rows = parse(s.get(url, timeout=60).content)
+                rows = parse(s.get(url, timeout=60).content, dump=os.environ.get("DUMP") and url == list(files)[-1])
             except (requests.RequestException, ET.ParseError):
                 continue
             for (start, end, inst), vals in rows.items():

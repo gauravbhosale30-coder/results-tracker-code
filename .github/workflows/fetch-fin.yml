@@ -5,6 +5,9 @@ on:
       codes:
         description: "NSE symbols for a test (blank = every NSE company, split in 20 parts)"
         default: ""
+      dump:
+        description: "Print every XBRL element name of one filing per company (1 = yes)"
+        default: ""
 jobs:
   fetch:
     runs-on: ubuntu-latest
@@ -23,6 +26,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}/20
           CODES: ${{ inputs.codes }}
+          DUMP: ${{ inputs.dump }}
           OUTNAME: ${{ inputs.codes == '' && matrix.shard || 'test' }}
       - uses: actions/upload-artifact@v4
         with:
