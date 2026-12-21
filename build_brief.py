@@ -6,8 +6,10 @@ Rules: every figure comes from a source file; NSE closes are checked against the
 only link is a site's home page is left out (can't be checked); Indian stocks, dual-listed ones too, go in India.
 
 python build_brief.py <digest.md> <data.json> <prices.csv> [substack.json ...] > brief.json
+Themes and "connecting the dots" for the reading section are added by the morning Claude run (reading.json),
+written only from what the night's summaries say.
 """
-import csv, json, re, sys
+import csv, json, os, re, sys
 from urllib.parse import urlparse
 
 md, site = open(sys.argv[1], encoding="utf-8").read(), json.load(open(sys.argv[2]))
@@ -88,39 +90,75 @@ for h in site.get("holdings", []) + site.get("watch", []):
                   "reads": [r["t"] for r in reads if hit(r["t"] + " " + r["s"])]})
 
 
+
+def parse_read(r):
+    """Split one Gemini summary into claim pointers, themes and the open question. Text is the source's, unchanged."""
+    out = {"claims": [], "themes": [], "check": "", "names": ""}
+    lab = ""
+    for line in (r.get("s") or "").splitlines():
+        m = re.match(r"\s*[*-]\s*\*\*([^*]+?):?\*\*:?\s*(.*)", line)
+        if m:
+            lab, txt = m.group(1).lower(), m.group(2).strip()
+        else:
+            txt = re.sub(r"^\s*[*-]\s*", "", line).strip()
+        if not txt:
+            continue
+        th = re.match(r"\*([^*]+?):?\*\s*[:\u2014-]?\s*(.+)", txt)
+        if "theme" in lab and th:
+            out["themes"].append({"t": th.group(1).strip().rstrip(":"), "s": th.group(2).strip()})
+        elif "claim" in lab:
+            out["claims"] += [x.strip() for x in re.split(r"(?<=[.)])\s+(?=[A-Z0-9$\u2212-])", txt) if x.strip()]
+        elif "verif" in lab:
+            out["check"] = txt
+        elif "compan" in lab:
+            out["names"] = txt
+    return out
+
+
+def themes(reads):
+    """Group sources by the theme names their own summaries use."""
+    g = {}
+    for r in reads:
+        for t in r["p"]["themes"]:
+            g.setdefault(t["t"], []).append({"src": r["src"], "s": t["s"], "u": r["u"]})
+    return sorted(({"t": k, "by": v} for k, v in g.items()), key=lambda x: -len(x["by"]))
+
 def changed(rg):
-    """What moved: the biggest index moves, names that moved 3%+, filings, flows, top movers, what was read."""
+    """Cards: the biggest index moves, names that moved 3%+, flows, top mover, how much was read."""
+    card = lambda k, v, d, why="", tone=0: {"k": k, "v": v, "d": d, "why": why, "tone": tone}
     out = []
     idx = sorted((mk[n] for n in MK[rg] + MK["macro"] if n in mk and num(mk[n]["1d%"]) is not None),
                  key=lambda r: -abs(num(r["1d%"])))[:4]
-    out += [f"{r['name']} {num(r['1d%']):+.2f}% to {r['close']} ({r['date']})" for r in idx]
-    out += [f"{n['n']} {n['d1']:+.2f}% to {n['close']} ({n['date']})" for n in names
-            if n["rg"] == rg and n["d1"] is not None and abs(n["d1"]) >= 3]
-    fl = sum(len(n["filings"]) for n in names if n["rg"] == rg)
-    if fl:
-        out.append(f"{fl} NSE filings across your names in the last 7 days")
+    out += [card(r["name"], f"{num(r['1d%']):+.2f}%", f"{r['close']} on {r['date']}", tone=num(r["1d%"])) for r in idx]
+    for n in names:
+        if n["rg"] == rg and n["d1"] is not None and abs(n["d1"]) >= 3:
+            why = (n["filings"][:1] and "Filing: " + n["filings"][0]["t"]) or (n["news"][:1] and n["news"][0]["h"]) or ""
+            out.append(card(n["n"], f"{n['d1']:+.2f}%", f"{n['close']} on {n['date']}", why, n["d1"]))
     if rg == "in":
-        out += [f"{f['category']} net ₹{num(f['netValue']):,.0f} cr on {f['date']}" for f in table("India flows")]
-        mv = table("India: Nifty 500 movers")
-        if mv:
-            out.append(f"Top Nifty 500 move: {mv[0]['name']} {num(mv[0]['chg%']):+.2f}%")
-    else:
-        mv = table("US movers")
-        if mv:
-            out.append(f"Top US move (mcap > $0.3bn): {mv[0]['name']} {num(mv[0]['chg%']):+.2f}%")
-    out.append(f"{sum(1 for r in reads if r['rg'] in (rg, 'macro'))} podcasts, videos and newsletters read overnight")
+        out += [card(f["category"] + " net", ("−" if num(f['netValue']) < 0 else "+") + f"₹{abs(num(f['netValue'])):,.0f} cr", f["date"], tone=num(f["netValue"]))
+                for f in table("India flows")]
+    mv = table("India: Nifty 500 movers" if rg == "in" else "US movers")
+    if mv:
+        out.append(card("Top mover: " + mv[0]["name"], f"{num(mv[0]['chg%']):+.2f}%", "Nifty 500" if rg == "in" else "US, market cap over $0.3bn", tone=num(mv[0]["chg%"])))
     return out
+
+
+for r in reads:
+    r["p"] = parse_read(r)
 
 
 def tab(rg):
     mv = table("India: Nifty 500 movers") if rg == "in" else table("US movers")
     return {"changed": changed(rg), "markets": [mk[n] for n in MK[rg] if n in mk],
-            "names": [n for n in names if n["rg"] == rg], "movers": mv[:10],
-            "news": [s for s in stories if s["rg"] == rg], "reads": [r for r in reads if r["rg"] == rg]}
+            "names": [n for n in names if n["rg"] == rg and (n["filings"] or n["news"] or n["reads"] or abs(n["d1"] or 0) >= 3)],
+            "movers": mv[:10],
+            "news": [s for s in stories if s["rg"] == rg], "reads": [r for r in reads if r["rg"] == rg],
+            "themes": themes([r for r in reads if r["rg"] in (rg, "macro")])}
 
 
 all_news = len(re.findall(r"^- \*\*", section("Top stories") + section("India today"), re.M))
 print(json.dumps({"date": date, "macro": {"markets": [mk[n] for n in MK["macro"] if n in mk],
                                            "reads": [r for r in reads if r["rg"] == "macro"]},
-                  "in": tab("in"), "us": tab("us"), "checks": checks, "dropped_news": all_news - len(stories)},
+                  "in": tab("in"), "us": tab("us"), "dots": json.load(open(os.environ["DOTS"])) if os.environ.get("DOTS") else [],
+                  "checks": checks, "dropped_news": all_news - len(stories)},
                  ensure_ascii=False, indent=1))
