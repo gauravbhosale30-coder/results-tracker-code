@@ -17,7 +17,7 @@ nse = {r["symbol"]: r for r in csv.DictReader(open(sys.argv[3]))}
 subs = [x for p in sys.argv[4:] for x in json.load(open(p))]
 num = lambda v: float(v) if re.fullmatch(r"-?\d+(\.\d+)?", str(v or "").strip()) else None
 IN_WORDS = re.compile(r"\b(India|Indian|RBI|SEBI|Nifty|Sensex|rupee|crore|lakh|NSE|BSE|Modi|GST)\b|₹", re.I)
-IN_SRC = re.compile(r"soic|zerodha|tambade|moneycontrol|business ?standard|businessline|mint|economic times", re.I)
+IN_SRC = re.compile(r"soic|dataforindia|big shift|zerodha|tambade|moneycontrol|business ?standard|businessline|mint|economic times", re.I)
 US_SRC = re.compile(r"amit|appeconomy|app economy|compounding|transcript|not ?boring|tmt|growth ?stock|burry", re.I)
 
 
