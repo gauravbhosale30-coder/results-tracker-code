@@ -229,16 +229,17 @@ def trend(syms):
              rs_3m_high=rs[-1] >= 0.99 * max(rs[-63:]),
              breadth_50=breadth(syms, 50), breadth_50_prev=breadth(syms, 50, back=20), breadth_200=breadth(syms, long))
     t["highs"], t["lows"] = highs_lows(syms) if n >= 200 else (None, None)
-    up = sum([t["above_200"], t["rs_above_200"], (t["breadth_200"] or 0) > 50, (t["highs"] or 0) > (t["lows"] or 0)])
+    up = sum([t["above_200"], t["rs_above_200"], (t["breadth_200"] or 0) >= 50, (t["highs"] or 0) > (t["lows"] or 0)])
     db = (t["breadth_50"] or 0) - (t["breadth_50_prev"] or 0)
     t["breadth_50_change"] = db
-    if not t["above_200"] and db >= 15 and (t["rs_1m"] or 0) > 0:
-        t["label"] = "Bottoming"
-    elif t["above_200"] and db <= -15 and (t["rs_1m"] or 0) < 0:
+    b50, b200, rs1 = t["breadth_50"] or 0, t["breadth_200"] or 0, t["rs_1m"] or 0
+    if not t["above_200"] and rs1 > 0 and (db >= 10 or b50 >= b200 + 10):
+        t["label"] = "Bottoming"               # still below its 200-day line, but more stocks turning up and beating the market
+    elif t["above_200"] and rs1 < 0 and db <= -10:
         t["label"] = "Topping"
-    elif up >= 3:
+    elif t["above_200"] and t["rs_above_200"] and b200 >= 50:
         t["label"] = "Trending up"
-    elif up <= 1:
+    elif not t["above_200"] and not t["rs_above_200"] and b200 < 40:
         t["label"] = "Trending down"
     else:
         t["label"] = "Mixed"
@@ -259,8 +260,11 @@ def valuation(syms, chain, sub):
     # use the first basis that at least half the companies have now, else the second
     m = next((b for b in bases if sum(1 for s in syms if (VAL_NOW[s] or {}).get(b)) >= max(2, len(syms) / 2)), bases[0])
     cur = {s: VAL_NOW[s][m] for s in syms if (VAL_NOW[s] or {}).get(m)}
-    hist = [med([v[m] for s in syms if (v := VAL_HIST[d][s]) and v.get(m)]) for d in hist_dates]
-    hist = [h for h in hist if h is not None]
+    hist = []                                  # skip early months where filings cover too few of today's companies
+    for d in hist_dates:
+        xs = [v[m] for s in syms if (v := VAL_HIST[d][s]) and v.get(m)]
+        if xs and len(xs) >= 0.6 * len(cur):
+            hist.append(med(xs))
     now = med(list(cur.values()))
     below_own = n_own = 0
     for s, v in cur.items():
@@ -355,10 +359,10 @@ def us_sectors():
                  rs_1m=chg(rs, 21), rs_3m=chg(rs, 63), above_200=p[-1] > sma(p, 200),
                  rs_above_200=rs[-1] > sma(rs, 200), rs_3m_high=rs[-1] >= 0.99 * max(rs[-63:]),
                  high_52w=p[-1] >= 0.98 * max(p[-252:]))
-        up = sum([t["above_200"], t["rs_above_200"], t["rs_3m_high"], t["high_52w"]])
-        t["label"] = ("Bottoming" if not t["above_200"] and (t["rs_1m"] or 0) > 0 and (t["rs_3m"] or 0) < 0 else
-                      "Topping" if t["above_200"] and (t["rs_1m"] or 0) < 0 and (t["rs_3m"] or 0) > 0 else
-                      "Trending up" if up >= 3 else "Trending down" if up <= 1 else "Mixed")
+        t["label"] = ("Bottoming" if not t["above_200"] and (t["rs_1m"] or 0) >= 2 else
+                      "Topping" if t["above_200"] and (t["rs_1m"] or 0) <= -3 and not t["rs_3m_high"] else
+                      "Trending up" if t["above_200"] and t["rs_above_200"] else
+                      "Trending down" if not t["above_200"] and not t["rs_above_200"] else "Mixed")
         rows.append(t)
     return dict(asof=str(px.index[-1].date()), sectors=rows)
 

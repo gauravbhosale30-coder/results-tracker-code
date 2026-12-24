@@ -15,7 +15,8 @@ def val_cell(v):
         return '<span class="mut">no data</span>'
     s = f'{e(v["basis_label"])} {v["median_now"]}x'
     if v.get("pct_3y") is not None:
-        s += f'<br><small>{v["pct_3y"]}th pct of 3 yrs; {v["below_own_3y"]}/{v["n_own_3y"]} below own median</small>'
+        s += (f'<br><small>{v["pct_3y"]}th pct of 3 yrs; {v["below_own_3y"]}/{v["n_own_3y"]} below own 3-yr median; '
+              f'{v["below_sector_3y"]}/{v["n_valued"]} below sector 3-yr median</small>')
     return f'{tag(v["label"])}<br>{s}'
 
 
@@ -32,7 +33,9 @@ def cc_cell(c):
     arrow = lambda a, b: "mut" if a is None or b is None else "up" if a > b else "dn" if a < b else "mut"
     return (f'<span class="{arrow(c["demand"], c["demand_prev"])}">D {c["demand_prev"]}→{c["demand"]}</span> '
             f'<span class="{arrow(c["margin"], c["margin_prev"])}">M {c["margin_prev"]}→{c["margin"]}</span>'
-            f'<br><small>{c["n"]} calls, {e(c["quarter"])}</small>')
+            f'<br><small>{c["n"]} calls, {e(c["quarter"])}'
+            + (f'; 10-yr valuation pct {c["pct10_median"]} ({c["pct10_n"]} cos)' if c.get("pct10_median") is not None else "")
+            + '</small>')
 
 
 rows = ""
