@@ -1,0 +1,40 @@
+name: Backfill NSE prices
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Trading days of daily closes to have on disk"
+        default: "300"
+      month_ends:
+        description: "Month-end closes to have on disk (valuation history)"
+        default: "40"
+concurrency: prices
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - run: python backfill_prices.py
+        env:
+          DAYS: ${{ inputs.days }}
+          MONTH_ENDS: ${{ inputs.month_ends }}
+      - name: Save to the private data repo
+        if: always()
+        run: |
+          cd data
+          git config user.name "tracker-bot"
+          git config user.email "tracker-bot@users.noreply.github.com"
+          git add prices
+          git commit -m "Price backfill $(date -u +%F)" || echo "No changes"
+          git pull --rebase
+          git push

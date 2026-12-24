@@ -1,0 +1,373 @@
+"""Sector rotation tracker: where each of the 15 value chains (and their sub-industries) stands today.
+
+Two separate reads per sector, built from EVERY listed company we track in it, not only the ones whose calls we read:
+  Cheap or dear  - the sector's median multiple against its own 3-year history, and how many of its companies trade
+                   below their own 3-year median. The multiple follows macro/valuation_basis.csv (P/E, P/B, EV/EBITDA
+                   or Mcap/Sales by chain, with sub-industry overrides). Multiples come from our own filing figures
+                   (data/fin) and NSE closing prices (data/prices), same formulas as build_valuation.py.
+  Trend          - equal-weight price index of the sector's companies against the whole tracked universe: 200-day
+                   average, relative strength, breadth (share of companies above their 50/200-day averages) and
+                   52-week highs vs lows. Returns use NSE's adjusted previous close, so splits and bonuses don't
+                   show as crashes.
+Added where we have them: concall demand and margin scores (analysis/*company_scores.json), the 10-year valuation
+percentile of the companies we read, and each sub-industry's peak and trough signs from sector_rules.csv.
+US: the 11 S&P 500 sector ETFs against SPY (trend only), if yfinance is installed.
+
+Run from the folder holding data/: python build_sectors.py  ->  data/sectors/<date>.json and data/sectors/latest.json
+"""
+import csv, glob, json, os, statistics as st
+from datetime import date, timedelta
+
+D = "data"
+num = lambda v: float(v) if v not in (None, "") else None
+med = lambda xs: st.median(xs) if xs else None
+
+
+def pctile(x, xs):
+    return round(100 * sum(v <= x for v in xs) / len(xs)) if xs and x is not None else None
+
+
+# ---------- membership: universe industry -> sector_rules sub-industry -> value chain ----------
+rules = {r["Sub-industry"]: r for r in csv.DictReader(open(f"{D}/sector_rules.csv", encoding="utf-8"))}
+members = {}                                   # NSE symbol -> dict(name, chain, sub)
+unmapped = 0
+for r in csv.DictReader(open(f"{D}/universe.csv", encoding="utf-8")):
+    sym, rule = r["NSE Code"].strip(), rules.get(r["Industry"].strip())
+    if not sym:
+        continue
+    if not rule:
+        unmapped += 1
+        continue
+    members[sym] = dict(name=r["Name"], chain=rule["Value chain"], sub=rule["Sub-industry"])
+
+basis_chain, basis_sub = {}, {}
+for r in csv.DictReader(open(f"{D}/macro/valuation_basis.csv", encoding="utf-8")):
+    (basis_chain if r["scope"] == "chain" else basis_sub)[r["match"]] = (r["basis"], r["second"])
+LABEL = dict(pe="P/E", pb="P/B", ev_ebitda="EV/EBITDA", mcap_sales="Mcap/Sales")
+
+
+def basis_for(chain, sub):
+    b = basis_sub.get(sub) or basis_chain.get(chain) or ("pe", "pb")
+    return [x for x in b if x in LABEL] or ["pe"]
+
+
+# ---------- filings ----------
+fin = {}
+for p in glob.glob(f"{D}/fin/*.csv"):
+    if p.endswith("test.csv"):
+        continue
+    for r in csv.DictReader(open(p, encoding="utf-8")):
+        if r["symbol"] in members:
+            fin.setdefault((r["symbol"], r["basis"]), []).append(r)
+
+
+def prep(sym):
+    """Quarters, balance sheets and share capital for one company, on its main basis (as build_valuation.py)."""
+    def latest(b):
+        return max((r["end"] for r in fin.get((sym, b), []) if r["instant"] == "0"), default="")
+    b = "consolidated" if (sym, "consolidated") in fin and latest("consolidated") >= latest("standalone") else "standalone"
+    rs = fin.get((sym, b), [])
+    q = {}
+    for r in rs:
+        if r["instant"] == "0" and r["start"] and 85 <= (date.fromisoformat(r["end"]) - date.fromisoformat(r["start"])).days <= 95:
+            q[r["end"]] = r
+    bs = sorted((r for r in rs if r["instant"] == "1" and num(r.get("other_equity")) is not None), key=lambda r: r["end"])
+    cap = sorted((r for r in rs if num(r.get("paid_up_capital")) and num(r.get("face_value"))), key=lambda r: r["end"])
+    return dict(q=[q[k] for k in sorted(q)], bs=bs, cap=cap)
+
+
+F = {s: prep(s) for s in {k[0] for k in fin}}
+
+
+def multiples(sym, price, cutoff=None):
+    """All multiples for one company at a price, using filings that ended on or before `cutoff` (None = all filed)."""
+    f = F.get(sym)
+    if not f or price is None:
+        return None
+    ok = lambda r: cutoff is None or r["end"] <= cutoff
+    q4 = [r for r in f["q"] if ok(r)][-4:]
+    cap = next((r for r in reversed(f["cap"]) if ok(r)), None)
+    if len(q4) < 4 or not cap or (date.fromisoformat(q4[-1]["end"]) - date.fromisoformat(q4[0]["end"])).days > 300:
+        return None
+    mcap = price * num(cap["paid_up_capital"]) / num(cap["face_value"])
+    g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
+    pat = sum(num(r.get("pat_owners")) or num(r.get("pat")) or 0 for r in q4)
+    pat -= 0.75 * g("exceptional")            # one-off gains/losses out of P/E (taxed at ~25%)
+    ebitda = g("pbt") + g("interest") + g("depreciation") - g("other_income") - g("exceptional")
+    sales = g("sales")
+    b = next((r for r in reversed(f["bs"]) if ok(r)), None)
+    out = dict(mcap_cr=mcap / 1e7)
+    if pat > 0:
+        out["pe"] = mcap / pat
+    if sales > 0:
+        out["mcap_sales"] = mcap / sales
+    if b:
+        eq = (num(b.get("paid_up_capital")) or num(cap["paid_up_capital"])) + num(b["other_equity"])
+        if eq > 0:
+            out["pb"] = mcap / eq
+        debt = sum(num(b.get(k)) or 0 for k in ("borrowings_nc", "borrowings_c")) or (num(b.get("borrowings")) or 0)
+        cash = (num(b.get("cash")) or 0) + (num(b.get("bank_balances")) or 0)
+        lender = sales and g("interest") / sales > 0.3
+        if ebitda > 0 and not lender:
+            out["ev_ebitda"] = (mcap + debt - cash) / ebitda
+    return out
+
+
+# ---------- prices ----------
+files = sorted(p for p in glob.glob(f"{D}/prices/*.csv") if os.path.basename(p)[:4].isdigit())
+close, prev = {}, {}                           # date -> {sym: close}, {sym: adjusted prev close}
+for p in files:
+    dt = os.path.basename(p)[:10]
+    c, pc = {}, {}
+    for r in csv.DictReader(open(p, encoding="utf-8")):
+        if r["symbol"] in members and num(r["close"]):
+            c[r["symbol"]], pc[r["symbol"]] = num(r["close"]), num(r["prev_close"])
+    close[dt], prev[dt] = c, pc
+dates = sorted(close)
+asof = dates[-1]
+
+# trailing run of consecutive trading days (month-end-only files further back are for valuation history)
+daily = [asof]
+for d in reversed(dates[:-1]):
+    if (date.fromisoformat(daily[0]) - date.fromisoformat(d)).days > 6:
+        break
+    daily.insert(0, d)
+
+# month-end dates for valuation history (last file of each month, 3 years back, excluding the current month)
+month_last = {}
+for d in dates:
+    if d[:7] < asof[:7] and d >= (date.fromisoformat(asof) - timedelta(days=1100)).isoformat():
+        month_last[d[:7]] = d
+hist_dates = sorted(month_last.values())
+
+
+def lag(d, days=50):                           # results are filed up to ~45 days after the quarter ends
+    return (date.fromisoformat(d) - timedelta(days=days)).isoformat()
+
+
+# adjusted daily returns per company
+ret = {s: {} for s in members}
+for i, d in enumerate(daily[1:], 1):
+    for s, c in close[d].items():
+        pc = prev[d].get(s)
+        if pc and close[daily[i - 1]].get(s) is not None:
+            ret[s][d] = max(min(c / pc - 1, 0.25), -0.25)
+
+
+def adj_series(s):
+    lvl, out = 1.0, []
+    for d in daily:
+        if d in ret[s]:
+            lvl *= 1 + ret[s][d]
+        out.append(lvl if (d in close and s in close[d]) else None)
+    return out
+
+
+ADJ = {s: adj_series(s) for s in members}
+
+
+def ew_index(syms):
+    lvl, out = 1.0, [1.0]
+    for d in daily[1:]:
+        rs = [ret[s][d] for s in syms if d in ret[s]]
+        lvl *= 1 + (st.mean(rs) if rs else 0)
+        out.append(lvl)
+    return out
+
+
+def sma(xs, n):
+    xs = [x for x in xs[-n:] if x is not None]
+    return sum(xs) / len(xs) if xs else None
+
+
+def breadth(syms, n, back=0):
+    above = tot = 0
+    for s in syms:
+        a = ADJ[s][: len(daily) - back] if back else ADJ[s]
+        pts = [x for x in a[-n:] if x is not None]
+        if len(pts) >= n * 0.8 and a[-1] is not None:
+            tot += 1
+            above += a[-1] > sum(pts) / len(pts)
+    return round(100 * above / tot) if tot else None
+
+
+def highs_lows(syms, window=10):
+    hi = lo = 0
+    for s in syms:
+        a = [x for x in ADJ[s] if x is not None]
+        if len(a) < 200:
+            continue
+        for k in range(1, window + 1):
+            past = a[-250 - k + 1: len(a) - k + 1]
+            if past and past[-1] >= max(past):
+                hi += 1
+                break
+        for k in range(1, window + 1):
+            past = a[-250 - k + 1: len(a) - k + 1]
+            if past and past[-1] <= min(past):
+                lo += 1
+                break
+    return hi, lo
+
+
+UNI = ew_index(list(members))
+
+
+def chg(xs, n):
+    return round(100 * (xs[-1] / xs[-1 - n] - 1), 1) if len(xs) > n and xs[-1 - n] else None
+
+
+def trend(syms):
+    n = len(daily)
+    if n < 60:
+        return dict(label="Not enough price history yet", days=n)
+    idx = ew_index(syms)
+    rs = [a / b for a, b in zip(idx, UNI)]
+    long = min(200, n)
+    t = dict(days=n, idx_1m=chg(idx, 21), idx_3m=chg(idx, 63), rs_1m=chg(rs, 21), rs_3m=chg(rs, 63),
+             above_200=idx[-1] > sma(idx, long), rs_above_200=rs[-1] > sma(rs, long),
+             rs_3m_high=rs[-1] >= 0.99 * max(rs[-63:]),
+             breadth_50=breadth(syms, 50), breadth_50_prev=breadth(syms, 50, back=20), breadth_200=breadth(syms, long))
+    t["highs"], t["lows"] = highs_lows(syms) if n >= 200 else (None, None)
+    up = sum([t["above_200"], t["rs_above_200"], (t["breadth_200"] or 0) > 50, (t["highs"] or 0) > (t["lows"] or 0)])
+    db = (t["breadth_50"] or 0) - (t["breadth_50_prev"] or 0)
+    t["breadth_50_change"] = db
+    if not t["above_200"] and db >= 15 and (t["rs_1m"] or 0) > 0:
+        t["label"] = "Bottoming"
+    elif t["above_200"] and db <= -15 and (t["rs_1m"] or 0) < 0:
+        t["label"] = "Topping"
+    elif up >= 3:
+        t["label"] = "Trending up"
+    elif up <= 1:
+        t["label"] = "Trending down"
+    else:
+        t["label"] = "Mixed"
+    t["score_up"] = up
+    if n < 200:
+        t["note"] = f"only {n} trading days of prices; 200-day figures use {n}"
+    return t
+
+
+# ---------- valuation: now and month-end history ----------
+now_px = close[asof]
+VAL_NOW = {s: multiples(s, now_px.get(s)) for s in members}
+VAL_HIST = {d: {s: multiples(s, close[d].get(s), lag(d)) for s in members} for d in hist_dates}
+
+
+def valuation(syms, chain, sub):
+    bases = basis_for(chain, sub)
+    # use the first basis that at least half the companies have now, else the second
+    m = next((b for b in bases if sum(1 for s in syms if (VAL_NOW[s] or {}).get(b)) >= max(2, len(syms) / 2)), bases[0])
+    cur = {s: VAL_NOW[s][m] for s in syms if (VAL_NOW[s] or {}).get(m)}
+    hist = [med([v[m] for s in syms if (v := VAL_HIST[d][s]) and v.get(m)]) for d in hist_dates]
+    hist = [h for h in hist if h is not None]
+    now = med(list(cur.values()))
+    below_own = n_own = 0
+    for s, v in cur.items():
+        own = [VAL_HIST[d][s][m] for d in hist_dates if VAL_HIST[d][s] and VAL_HIST[d][s].get(m)]
+        if len(own) >= 12:
+            n_own += 1
+            below_own += v < st.median(own)
+    sector_hist_med = med(hist)
+    below_sector_hist = sum(v < sector_hist_med for v in cur.values()) if sector_hist_med else None
+    pct = pctile(now, hist) if len(hist) >= 12 else None
+    label = ("Not enough valuation history yet" if pct is None else
+             "Cheap" if pct <= 30 else "Dear" if pct >= 70 else "Fair")
+    return dict(basis=m, basis_label=LABEL[m], n_valued=len(cur), median_now=round(now, 2) if now else None,
+                median_3y=round(sector_hist_med, 2) if sector_hist_med else None, pct_3y=pct, months=len(hist),
+                below_own_3y=below_own, n_own_3y=n_own, below_sector_3y=below_sector_hist, label=label)
+
+
+# ---------- concall scores and 10-year percentiles for the companies we read ----------
+sc_path = sorted(glob.glob(f"{D}/analysis/*company_scores.json"))
+SC = {r["code"]: r for r in json.load(open(sc_path[-1]))} if sc_path else {}
+QS = sorted({k for r in SC.values() for k in r.get("sc", {}) if "_" not in k},
+            key=lambda k: (k[-2:], k[1]))   # Q1FY26.. -> sort by FY then quarter
+
+
+def concall(syms):
+    rs = [SC[s] for s in syms if s in SC]
+    if not rs or len(QS) < 2:
+        return None
+    a, b = QS[-1], QS[-2]
+    avg = lambda key: round(st.mean(v), 2) if (v := [r["sc"][key] for r in rs if r.get("sc", {}).get(key) is not None]) else None
+    p10 = [r["pct"] for r in rs if r.get("pct") is not None]
+    return dict(n=len(rs), quarter=a, prev=b, demand=avg(f"{a}_D"), demand_prev=avg(f"{b}_D"),
+                margin=avg(f"{a}_M"), margin_prev=avg(f"{b}_M"), total=avg(a), total_prev=avg(b),
+                pct10_median=round(st.median(p10)) if p10 else None, pct10_n=len(p10))
+
+
+def read_line(v, t, c):
+    bits = []
+    if v.get("pct_3y") is not None:
+        bits.append(f"median {v['basis_label']} {v['median_now']}x, {v['pct_3y']}th percentile of its 3-year range; "
+                    f"{v['below_own_3y']} of {v['n_own_3y']} companies below their own 3-year median")
+    elif v.get("median_now"):
+        bits.append(f"median {v['basis_label']} {v['median_now']}x (history still filling)")
+    if t.get("breadth_50") is not None:
+        bits.append(f"{t['breadth_50']}% of companies above their 50-day average ({t['breadth_50_change']:+d} pts in 20 days), "
+                    f"relative strength {t["rs_1m"] if t.get("rs_1m") is not None else "n/a"}% over 1 month")
+    if c and c.get("demand") is not None and c.get("demand_prev") is not None:
+        bits.append(f"concall demand {c['demand_prev']} to {c['demand']}, margin {c['margin_prev']} to {c['margin']} "
+                    f"({c['n']} calls)")
+    return "; ".join(bits)
+
+
+def block(syms, chain, sub=None):
+    v, t, c = valuation(syms, chain, sub), trend(syms), concall(syms)
+    return dict(n=len(syms), valuation=v, trend=t, concall=c, read=read_line(v, t, c))
+
+
+chains = {}
+for s, m in members.items():
+    chains.setdefault(m["chain"], {}).setdefault(m["sub"], []).append(s)
+
+out_chains = []
+for ch in sorted(chains, key=lambda c: int(c.split()[0])):
+    subs = chains[ch]
+    allsyms = [s for v in subs.values() for s in v]
+    row = dict(chain=ch, **block(allsyms, ch), subs=[])
+    for sub in sorted(subs):
+        if len(subs[sub]) >= 3:
+            r = rules.get(sub, {})
+            row["subs"].append(dict(sub=sub, type=r.get("Type", ""), peak_signs=r.get("Peak signs", ""),
+                                    trough_signs=r.get("Trough signs", ""), **block(subs[sub], ch, sub)))
+    out_chains.append(row)
+
+
+# ---------- US sectors ----------
+US = dict(XLK="Technology", XLF="Financials", XLE="Energy", XLV="Health Care", XLI="Industrials",
+          XLY="Consumer Discretionary", XLP="Consumer Staples", XLB="Materials", XLU="Utilities",
+          XLRE="Real Estate", XLC="Communication Services")
+
+
+def us_sectors():
+    try:
+        import yfinance as yf
+    except ImportError:
+        return dict(note="yfinance not installed; US sectors skipped")
+    px = yf.download(["SPY", *US], period="2y", interval="1d", auto_adjust=True, progress=False)["Close"].dropna()
+    spy, rows = list(px["SPY"]), []
+    for tk, name in US.items():
+        p = list(px[tk])
+        rs = [a / b for a, b in zip(p, spy)]
+        t = dict(ticker=tk, sector=name, close=round(p[-1], 2), r_1m=chg(p, 21), r_3m=chg(p, 63),
+                 rs_1m=chg(rs, 21), rs_3m=chg(rs, 63), above_200=p[-1] > sma(p, 200),
+                 rs_above_200=rs[-1] > sma(rs, 200), rs_3m_high=rs[-1] >= 0.99 * max(rs[-63:]),
+                 high_52w=p[-1] >= 0.98 * max(p[-252:]))
+        up = sum([t["above_200"], t["rs_above_200"], t["rs_3m_high"], t["high_52w"]])
+        t["label"] = ("Bottoming" if not t["above_200"] and (t["rs_1m"] or 0) > 0 and (t["rs_3m"] or 0) < 0 else
+                      "Topping" if t["above_200"] and (t["rs_1m"] or 0) < 0 and (t["rs_3m"] or 0) > 0 else
+                      "Trending up" if up >= 3 else "Trending down" if up <= 1 else "Mixed")
+        rows.append(t)
+    return dict(asof=str(px.index[-1].date()), sectors=rows)
+
+
+result = dict(asof=asof, built=date.today().isoformat(), companies=len(members), unmapped_industries=unmapped,
+              daily_days=len(daily), valuation_months=len(hist_dates), concall_quarter=QS[-1] if QS else None,
+              method=__doc__.split("\n\n")[1].strip(), india=out_chains, us=us_sectors())
+os.makedirs(f"{D}/sectors", exist_ok=True)
+for p in (f"{D}/sectors/{asof}.json", f"{D}/sectors/latest.json"):
+    json.dump(result, open(p, "w", encoding="utf-8"), indent=1, default=lambda x: bool(x) if isinstance(x, bool) else str(x))
+print(f"{asof}: {len(members)} companies in {len(out_chains)} chains; {len(daily)} daily price days, "
+      f"{len(hist_dates)} month-ends for valuation history")
