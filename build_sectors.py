@@ -350,10 +350,24 @@ def us_sectors():
         import yfinance as yf
     except ImportError:
         return dict(note="yfinance not installed; US sectors skipped")
-    px = yf.download(["SPY", *US], period="2y", interval="1d", auto_adjust=True, progress=False)["Close"].dropna()
-    spy, rows = list(px["SPY"]), []
+    import time
+    px = None
+    for _ in range(3):                         # Yahoo sometimes answers empty; try again before giving up
+        try:
+            px = yf.download(["SPY", *US], period="2y", interval="1d", auto_adjust=True, progress=False)["Close"]
+        except Exception:
+            px = None
+        if px is not None and len(px.dropna(how="all")) > 250:
+            break
+        time.sleep(20)
+    else:
+        return dict(note="Yahoo returned no US prices this run; US sectors will show on the next run")
+    rows = []
     for tk, name in US.items():
-        p = list(px[tk])
+        both = px[["SPY", tk]].dropna()
+        if len(both) < 250:
+            continue
+        p, spy = list(both[tk]), list(both["SPY"])
         rs = [a / b for a, b in zip(p, spy)]
         t = dict(ticker=tk, sector=name, close=round(p[-1], 2), r_1m=chg(p, 21), r_3m=chg(p, 63),
                  rs_1m=chg(rs, 21), rs_3m=chg(rs, 63), above_200=p[-1] > sma(p, 200),
@@ -364,7 +378,7 @@ def us_sectors():
                       "Trending up" if t["above_200"] and t["rs_above_200"] else
                       "Trending down" if not t["above_200"] and not t["rs_above_200"] else "Mixed")
         rows.append(t)
-    return dict(asof=str(px.index[-1].date()), sectors=rows)
+    return dict(asof=str(px.dropna(how="all").index[-1].date()), sectors=rows)
 
 
 result = dict(asof=asof, built=date.today().isoformat(), companies=len(members), unmapped_industries=unmapped,
