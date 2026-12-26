@@ -7,7 +7,7 @@ on:
         default: "300"
       month_ends:
         description: "Month-end closes to have on disk (valuation history)"
-        default: "40"
+        default: "40"   # 124 = ten years of month-ends (pre-Jul-2024 files come from the old archive)
 concurrency: prices
 jobs:
   backfill:

@@ -14,15 +14,25 @@ import requests
 H = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                    "Chrome/124.0 Safari/537.36", "Referer": "https://www.nseindia.com/"}
 URL = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{d}_F_0000.csv.zip"
+OLD_URL = "https://nsearchives.nseindia.com/content/historical/EQUITIES/{y}/{m}/cm{d}bhav.csv.zip"  # before Jul 2024
+OLD_COLS = dict(TckrSymb="SYMBOL", SctySrs="SERIES", ClsPric="CLOSE", PrvsClsgPric="PREVCLOSE", TtlTradgVol="TOTTRDQTY", ISIN="ISIN")
 SERIES = ("EQ", "BE", "BZ", "SM", "ST")
 OUT = "data/prices"
 S = requests.Session()
 
 
 def fetch(d):
+    rows = get(URL.format(d=d.strftime("%Y%m%d")))
+    if rows is None and d < date(2024, 7, 8):
+        old = get(OLD_URL.format(y=d.year, m=d.strftime("%b").upper(), d=d.strftime("%d%b%Y").upper()))
+        rows = [{k: (r.get(v) or "").strip() for k, v in OLD_COLS.items()} for r in old] if old else None
+    return rows
+
+
+def get(url):
     for _ in range(3):
         try:
-            r = S.get(URL.format(d=d.strftime("%Y%m%d")), headers=H, timeout=60)
+            r = S.get(url, headers=H, timeout=60)
         except requests.RequestException:
             time.sleep(3)
             continue
