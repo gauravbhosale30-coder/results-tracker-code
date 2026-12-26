@@ -119,8 +119,10 @@ def parse(raw, dump=False):
     # OneI = quarter-end instant. Their dates sit in the file's own date elements.
     dates = {local(e.tag): (e.text or "").strip()[:10] for e in root.iter()
              if local(e.tag) in ("DateOfStartOfReportingPeriod", "DateOfEndOfReportingPeriod", "DateOfStartOfFinancialYear")}
-    q0, q1, fy0 = (dates.get(k, "") for k in ("DateOfStartOfReportingPeriod", "DateOfEndOfReportingPeriod", "DateOfStartOfFinancialYear"))
-    if q1:
+    q1, fy0 = dates.get("DateOfEndOfReportingPeriod", ""), dates.get("DateOfStartOfFinancialYear", "")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", q1):  # their "reporting period" start is the year start, so the quarter is the 3 months to q1
+        y, m = int(q1[:4]), int(q1[5:7]) - 2
+        q0 = f"{y if m > 0 else y - 1}-{(m if m > 0 else m + 12):02d}-01"
         for cid, k in (("OneD", (q0, q1, False)), ("OneI", ("", q1, True)), ("FourD", (fy0, q1, False))):
             if cid not in ctx and (k[2] or k[0]):
                 ctx[cid] = k
