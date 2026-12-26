@@ -19,6 +19,8 @@ import csv, glob, json, os, statistics as st
 from datetime import date, timedelta
 
 D = "data"
+CYCLE = os.environ.get("CYCLE")                # 1 = sector-cycle preview: 10-year history, writes sectors/cycle.json
+HOLD = ("Investment Company", "Holding Company")   # preview only: one Financials sub-industry, valued on P/B
 num = lambda v: float(v) if v not in (None, "") else None
 med = lambda xs: st.median(xs) if xs else None
 
@@ -33,6 +35,8 @@ members = {}                                   # NSE symbol -> dict(name, chain,
 unmapped = 0
 for r in csv.DictReader(open(f"{D}/universe.csv", encoding="utf-8")):
     sym, rule = r["NSE Code"].strip(), rules.get(r["Industry"].strip())
+    if CYCLE and r["Industry"].strip() in HOLD:
+        rule = {"Value chain": "10 Financials", "Sub-industry": "Holding & Investment Companies", "Type": "Holding"}
     if not sym:
         continue
     if not rule:
@@ -43,6 +47,8 @@ for r in csv.DictReader(open(f"{D}/universe.csv", encoding="utf-8")):
 basis_chain, basis_sub = {}, {}
 for r in csv.DictReader(open(f"{D}/macro/valuation_basis.csv", encoding="utf-8")):
     (basis_chain if r["scope"] == "chain" else basis_sub)[r["match"]] = (r["basis"], r["second"])
+if CYCLE:
+    basis_sub["Holding & Investment Companies"] = ("pb", "pe")
 LABEL = dict(pe="P/E", pb="P/B", ev_ebitda="EV/EBITDA", mcap_sales="Mcap/Sales")
 
 
@@ -53,7 +59,7 @@ def basis_for(chain, sub):
 
 # ---------- filings ----------
 fin = {}
-for p in glob.glob(f"{D}/fin/*.csv"):
+for p in glob.glob(f"{D}/fin/*.csv") + (glob.glob(f"{D}/fin_old/*.csv") if CYCLE else []):
     if p.endswith("test.csv"):
         continue
     for r in csv.DictReader(open(p, encoding="utf-8")):
@@ -78,8 +84,13 @@ def prep(sym):
 
 F = {s: prep(s) for s in {k[0] for k in fin}}
 
+CA = {}                                        # symbol -> [(ex_date, factor)]: splits/bonuses since each filing
+if CYCLE and os.path.exists(f"{D}/corp_actions.csv"):
+    for r in csv.DictReader(open(f"{D}/corp_actions.csv")):
+        CA.setdefault(r["symbol"], []).append((r["ex_date"], float(r["factor"])))
 
-def multiples(sym, price, cutoff=None):
+
+def multiples(sym, price, cutoff=None, on=None):
     """All multiples for one company at a price, using filings that ended on or before `cutoff` (None = all filed)."""
     f = F.get(sym)
     if not f or price is None:
@@ -90,6 +101,9 @@ def multiples(sym, price, cutoff=None):
     if len(q4) < 4 or not cap or (date.fromisoformat(q4[-1]["end"]) - date.fromisoformat(q4[0]["end"])).days > 300:
         return None
     mcap = price * num(cap["paid_up_capital"]) / num(cap["face_value"])
+    for ex, fac in CA.get(sym, []):            # share count moved after that quarter end, price already did
+        if cap["end"] < ex <= (on or "9999"):
+            mcap *= fac
     g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
     pat = sum(num(r.get("pat_owners")) or num(r.get("pat")) or 0 for r in q4)
     pat -= 0.75 * g("exceptional")            # one-off gains/losses out of P/E (taxed at ~25%)
@@ -136,7 +150,7 @@ for d in reversed(dates[:-1]):
 # month-end dates for valuation history (last file of each month, 3 years back, excluding the current month)
 month_last = {}
 for d in dates:
-    if d[:7] < asof[:7] and d >= (date.fromisoformat(asof) - timedelta(days=1100)).isoformat():
+    if d[:7] < asof[:7] and d >= (date.fromisoformat(asof) - timedelta(days=3700 if CYCLE else 1100)).isoformat():
         month_last[d[:7]] = d
 hist_dates = sorted(month_last.values())
 
@@ -251,8 +265,8 @@ def trend(syms):
 
 # ---------- valuation: now and month-end history ----------
 now_px = close[asof]
-VAL_NOW = {s: multiples(s, now_px.get(s)) for s in members}
-VAL_HIST = {d: {s: multiples(s, close[d].get(s), lag(d)) for s in members} for d in hist_dates}
+VAL_NOW = {s: multiples(s, now_px.get(s), on=asof) for s in members}
+VAL_HIST = {d: {s: multiples(s, close[d].get(s), lag(d), d) for s in members} for d in hist_dates}
 
 
 def valuation(syms, chain, sub):
@@ -337,6 +351,115 @@ for ch in sorted(chains, key=lambda c: int(c.split()[0])):
             row["subs"].append(dict(sub=sub, type=r.get("Type", ""), peak_signs=r.get("Peak signs", ""),
                                     trough_signs=r.get("Trough signs", ""), **block(subs[sub], ch, sub)))
     out_chains.append(row)
+
+
+# ---------- sector-cycle preview (CYCLE=1): where each sector sits in its own history ----------
+def pos(x, xs):                                # 0 = bottom of its own range, 1 = top
+    lo, hi = min(xs), max(xs)
+    return round((x - lo) / (hi - lo), 3) if hi > lo else 0.5
+
+
+def ttm(sym, qe):
+    f = F.get(sym)
+    q4 = [r for r in f["q"] if r["end"] <= qe][-4:] if f else []
+    if len(q4) < 4 or q4[-1]["end"] != qe or (date.fromisoformat(qe) - date.fromisoformat(q4[0]["end"])).days > 300:
+        return None
+    g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
+    return dict(sales=g("sales"), ti=g("total_income") or g("sales") + g("other_income"),
+                pat=sum(num(r.get("pat_owners")) or num(r.get("pat")) or 0 for r in q4) - 0.75 * g("exceptional"),
+                ebitda=g("pbt") + g("interest") + g("depreciation") - g("other_income") - g("exceptional"))
+
+
+def cycle(syms, chain, sub=None, force=None):
+    v = valuation(syms, chain, sub)
+    m = force or v["basis"]
+    if force:                                  # P/E view for sectors whose own basis needs a balance sheet (2022 on)
+        cur = [x[m] for s in syms if (x := VAL_NOW[s]) and x.get(m)]
+        v = dict(v, n_valued=len(cur), median_now=round(med(cur), 2) if cur else None)
+    ser = []
+    for d in hist_dates:
+        xs = [x[m] for s in syms if (x := VAL_HIST[d][s]) and x.get(m)]
+        if xs and len(xs) >= 0.6 * max(v["n_valued"], 1):
+            ser.append((d[:7], round(med(xs), 2)))
+    now = v["median_now"]
+    out = dict(n=len(syms), basis=m, basis_label=LABEL[m], n_valued=v["n_valued"], now=now, series=ser)
+    if now and len(ser) >= 24:
+        xs = [x for _, x in ser] + [now]
+        out.update(pos=pos(now, xs), lo=min(xs), hi=max(xs), years=round(len(ser) / 12, 1),
+                   avg={f"{k}y": round(st.mean(xs[-12 * k - 1:-1]), 2) for k in (3, 5, 10) if len(ser) >= 12 * k})
+        first = ser[0][0]
+        d0 = next(d for d in hist_dates if d[:7] == first)
+        out["full_history"] = sum(1 for s in syms if (VAL_NOW[s] or {}).get(m) and (VAL_HIST[d0][s] or {}).get(m))
+        out["history_from"] = first
+        out["zone"] = "hot" if out["pos"] >= 0.8 else "bottom" if out["pos"] <= 0.2 else "mid"
+    if force:
+        return out
+    if m != "pe" and sub is None:
+        a = cycle(syms, chain, sub, "pe")
+        out["alt"] = {k: a.get(k) for k in ("basis_label", "now", "pos", "years", "series", "full_history", "history_from", "zone")}
+    # earnings: margin and growth from the same companies' trailing 12 months
+    fin_chain = chain.startswith("10 ")
+    margin_s, growth_s, pat_g = [], [], []
+    for i, qe in enumerate(QE):
+        cur = {s: t for s in syms if (t := TT[qe].get(s))}
+        if len(cur) < max(3, 0.5 * NQ.get(chain if sub is None else sub, 0)):
+            continue
+        den = sum(t["ti" if fin_chain else "sales"] for t in cur.values())
+        num_ = sum(t["pat" if fin_chain else "ebitda"] for t in cur.values())
+        if den > 0:
+            margin_s.append((qe[:7], round(100 * num_ / den, 1)))
+        if i >= 4:
+            both = [s for s in cur if TT[QE[i - 4]].get(s)]
+            a = sum(cur[s]["sales"] for s in both); b = sum(TT[QE[i - 4]][s]["sales"] for s in both)
+            pa = sum(cur[s]["pat"] for s in both); pb_ = sum(TT[QE[i - 4]][s]["pat"] for s in both)
+            if b > 0:
+                growth_s.append((qe[:7], round(100 * (a / b - 1), 1), len(both)))
+            if pb_ > 0:
+                pat_g.append((qe[:7], round(100 * (pa / pb_ - 1), 1)))
+    out["margin_label"] = "PAT / total income" if fin_chain else "EBITDA margin"
+    out["margin"] = margin_s
+    if len(margin_s) >= 8:
+        xs = [x for _, x in margin_s]
+        out["margin_pos"] = pos(xs[-1], xs)
+    out["sales_growth"] = growth_s
+    out["profit_growth"] = pat_g
+    out["concall"] = concall(syms)
+    return out
+
+
+if CYCLE:
+    QE = sorted({r["end"] for f in F.values() for r in f["q"] if r["end"][5:] in ("03-31", "06-30", "09-30", "12-31")})
+    TT = {qe: {s: ttm(s, qe) for s in members} for qe in QE}
+    NQ = {}                                    # companies with trailing figures at the latest full quarter
+    lastq = max((qe for qe in QE if sum(1 for t in TT[qe].values() if t) >= 0.5 * len(members)), default=QE[-1])
+    for ch, subs in chains.items():
+        NQ[ch] = sum(1 for v in subs.values() for s in v if TT[lastq].get(s))
+        for sub, v in subs.items():
+            NQ[sub] = sum(1 for s in v if TT[lastq].get(s))
+    rows = []
+    for ch in sorted(chains, key=lambda c: int(c.split()[0])):
+        subs = chains[ch]
+        allsyms = [s for v in subs.values() for s in v]
+        row = dict(chain=ch, **cycle(allsyms, ch), subs=[], companies=[])
+        for sub in sorted(subs, key=lambda k: -len(subs[k])):
+            c = cycle(subs[sub], ch, sub) if len(subs[sub]) >= 3 else dict(n=len(subs[sub]))
+            c.pop("concall", None)
+            row["subs"].append(dict(sub=sub, **{k: c.get(k) for k in ("n", "basis_label", "now", "pos", "zone", "years", "n_valued")}))
+        for s in allsyms:
+            vv = VAL_NOW[s] or {}
+            b = basis_for(ch, members[s]["sub"])[0]
+            row["companies"].append(dict(sym=s, name=members[s]["name"], sub=members[s]["sub"], basis=LABEL[b],
+                                         value=round(vv[b], 1) if vv.get(b) else None, mcap_cr=round(vv.get("mcap_cr") or 0)))
+        row["companies"].sort(key=lambda r: -r["mcap_cr"])
+        rows.append(row)
+    res = dict(asof=asof, built=date.today().isoformat(), companies=len(members), unmapped=unmapped,
+               months=len(hist_dates), first_month=hist_dates[0] if hist_dates else None, last_quarter=lastq,
+               concall_quarter=QS[-1] if QS else None, india=rows)
+    os.makedirs(f"{D}/sectors", exist_ok=True)
+    json.dump(res, open(f"{D}/sectors/cycle.json", "w", encoding="utf-8"), indent=1, default=str)
+    for r in rows:
+        print(r["chain"], r["n"], r.get("zone"), r.get("pos"), r.get("full_history"), r.get("history_from"), r.get("margin_pos"))
+    raise SystemExit
 
 
 # ---------- US sectors ----------
