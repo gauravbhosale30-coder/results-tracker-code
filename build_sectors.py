@@ -105,6 +105,11 @@ def prep(sym):
             pe_ = back3(e)
             if (prev := per.get((a, pe_))):
                 q[e] = minus(r, prev, (date.fromisoformat(pe_) + timedelta(days=1)).isoformat())
+    if CYCLE and len(q) >= 3:                  # drop a quarter filed in the wrong units: sales 10x both neighbours
+        ks = sorted(q)
+        sv = [num(q[k].get("sales")) or 0 for k in ks]
+        bad = {ks[i] for i in range(1, len(ks) - 1) if sv[i - 1] > 0 and sv[i + 1] > 0 and sv[i] > 10 * max(sv[i - 1], sv[i + 1])}
+        q = {k: r for k, r in q.items() if k not in bad}
     bs = sorted((r for r in rs if r["instant"] == "1" and num(r.get("other_equity")) is not None), key=lambda r: r["end"])
     cap = sorted((r for r in rs if num(r.get("paid_up_capital")) and num(r.get("face_value"))), key=lambda r: r["end"])
     return dict(q=[q[k] for k in sorted(q)], bs=bs, cap=cap)
@@ -434,18 +439,17 @@ def cycle(syms, chain, sub=None, force=None):
         cur = {s: t for s in syms if (t := TT[qe].get(s))}
         if len(cur) < max(3, 0.5 * NQ.get(chain if sub is None else sub, 0)):
             continue
-        den = sum(t["ti" if fin_chain else "sales"] for t in cur.values())
-        num_ = sum(t["pat" if fin_chain else "ebitda"] for t in cur.values())
-        if den > 0:
-            margin_s.append((qe[:7], round(100 * num_ / den, 1)))
+        ms = [t["pat" if fin_chain else "ebitda"] / d for t in cur.values() if (d := t["ti" if fin_chain else "sales"]) > 0]
+        if ms:                                 # median company margin, so one giant doesn't set the sector's line
+            margin_s.append((qe[:7], round(100 * med(ms), 1)))
         if i >= 4:
             both = [s for s in cur if TT[QE[i - 4]].get(s)]
             a = sum(cur[s]["sales"] for s in both); b = sum(TT[QE[i - 4]][s]["sales"] for s in both)
-            pa = sum(cur[s]["pat"] for s in both); pb_ = sum(TT[QE[i - 4]][s]["pat"] for s in both)
+            pg = [cur[s]["pat"] / TT[QE[i - 4]][s]["pat"] - 1 for s in both if cur[s]["pat"] > 0 and TT[QE[i - 4]][s]["pat"] > 0]
             if b > 0:
                 growth_s.append((qe[:7], round(100 * (a / b - 1), 1), len(both)))
-            if pb_ > 0:
-                pat_g.append((qe[:7], round(100 * (pa / pb_ - 1), 1)))
+            if pg:                             # median company: a demerger gain or one giant can't swing it
+                pat_g.append((qe[:7], round(100 * med(pg), 1), len(pg)))
     out["margin_label"] = "PAT / total income" if fin_chain else "EBITDA margin"
     out["margin"] = margin_s
     if len(margin_s) >= 8:
