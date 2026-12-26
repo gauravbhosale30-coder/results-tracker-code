@@ -67,6 +67,9 @@ for p in glob.glob(f"{D}/fin/*.csv") + (glob.glob(f"{D}/fin_old/*.csv") if CYCLE
             fin.setdefault((r["symbol"], r["basis"]), []).append(r)
 
 
+PL = ("sales", "other_income", "total_income", "expenses", "interest", "depreciation", "exceptional", "pbt", "tax", "pat", "pat_owners")
+
+
 def prep(sym):
     """Quarters, balance sheets and share capital for one company, on its main basis (as build_valuation.py)."""
     def latest(b):
@@ -77,6 +80,31 @@ def prep(sym):
     for r in rs:
         if r["instant"] == "0" and r["start"] and 85 <= (date.fromisoformat(r["end"]) - date.fromisoformat(r["start"])).days <= 95:
             q[r["end"]] = r
+    if CYCLE:                                  # quarter not filed on its own (often Q4): year-to-date minus the one before
+        per = {(r["start"], r["end"]): r for r in rs if r["instant"] == "0" and r["start"]}
+
+        def back3(e):                          # the month-end three months before e
+            ed = date.fromisoformat(e)
+            return ((date(ed.year, ed.month - 2, 1) if ed.month > 2 else date(ed.year - 1, ed.month + 10, 1)) - timedelta(days=1)).isoformat()
+
+        def minus(r, prev, start, end=None):
+            d = dict(r, start=start, end=end or r["end"])
+            for k in PL:
+                x, y = num(r.get(k)), num(prev.get(k))
+                d[k] = "" if x is None or y is None else str(x - y)
+            return d
+        for (a, e), r in list(per.items()):    # missing first quarter of a pair: half-year minus its second quarter
+            pe_ = back3(e)
+            if (date.fromisoformat(e) - date.fromisoformat(a)).days > 170 and e in q and (a, pe_) not in per:
+                per[(a, pe_)] = minus(r, q[e], a, pe_)
+                if pe_ not in q and 85 <= (date.fromisoformat(pe_) - date.fromisoformat(a)).days <= 95:
+                    q[pe_] = per[(a, pe_)]
+        for (a, e), r in per.items():
+            if e in q or (date.fromisoformat(e) - date.fromisoformat(a)).days < 170:
+                continue
+            pe_ = back3(e)
+            if (prev := per.get((a, pe_))):
+                q[e] = minus(r, prev, (date.fromisoformat(pe_) + timedelta(days=1)).isoformat())
     bs = sorted((r for r in rs if r["instant"] == "1" and num(r.get("other_equity")) is not None), key=lambda r: r["end"])
     cap = sorted((r for r in rs if num(r.get("paid_up_capital")) and num(r.get("face_value"))), key=lambda r: r["end"])
     return dict(q=[q[k] for k in sorted(q)], bs=bs, cap=cap)
@@ -379,24 +407,26 @@ def cycle(syms, chain, sub=None, force=None):
     ser = []
     for d in hist_dates:
         xs = [x[m] for s in syms if (x := VAL_HIST[d][s]) and x.get(m)]
-        if xs and len(xs) >= 0.6 * max(v["n_valued"], 1):
+        if xs and len(xs) >= max(3, 0.5 * sum(1 for s in syms if s in close[d])):   # half of those listed then
             ser.append((d[:7], round(med(xs), 2)))
     now = v["median_now"]
     out = dict(n=len(syms), basis=m, basis_label=LABEL[m], n_valued=v["n_valued"], now=now, series=ser)
     if now and len(ser) >= 24:
         xs = [x for _, x in ser] + [now]
-        out.update(pos=pos(now, xs), lo=min(xs), hi=max(xs), years=round(len(ser) / 12, 1),
+        hs = sorted(x for _, x in ser)
+        out.update(pos=pos(now, xs), lo=min(xs), hi=max(xs), years=round(len(ser) / 12, 1), pct=pctile(now, hs),
+                   p20=hs[int(0.2 * (len(hs) - 1))], p80=hs[int(0.8 * (len(hs) - 1))],
                    avg={f"{k}y": round(st.mean(xs[-12 * k - 1:-1]), 2) for k in (3, 5, 10) if len(ser) >= 12 * k})
         first = ser[0][0]
         d0 = next(d for d in hist_dates if d[:7] == first)
         out["full_history"] = sum(1 for s in syms if (VAL_NOW[s] or {}).get(m) and (VAL_HIST[d0][s] or {}).get(m))
         out["history_from"] = first
-        out["zone"] = "hot" if out["pos"] >= 0.8 else "bottom" if out["pos"] <= 0.2 else "mid"
+        out["zone"] = "hot" if out["pct"] >= 80 else "bottom" if out["pct"] <= 20 else "mid"   # vs its own past months
     if force:
         return out
     if m != "pe" and sub is None:
         a = cycle(syms, chain, sub, "pe")
-        out["alt"] = {k: a.get(k) for k in ("basis_label", "now", "pos", "years", "series", "full_history", "history_from", "zone")}
+        out["alt"] = {k: a.get(k) for k in ("basis_label", "now", "pos", "pct", "years", "series", "full_history", "history_from", "zone")}
     # earnings: margin and growth from the same companies' trailing 12 months
     fin_chain = chain.startswith("10 ")
     margin_s, growth_s, pat_g = [], [], []
@@ -444,7 +474,7 @@ if CYCLE:
         for sub in sorted(subs, key=lambda k: -len(subs[k])):
             c = cycle(subs[sub], ch, sub) if len(subs[sub]) >= 3 else dict(n=len(subs[sub]))
             c.pop("concall", None)
-            row["subs"].append(dict(sub=sub, **{k: c.get(k) for k in ("n", "basis_label", "now", "pos", "zone", "years", "n_valued")}))
+            row["subs"].append(dict(sub=sub, **{k: c.get(k) for k in ("n", "basis_label", "now", "pos", "pct", "zone", "years", "n_valued")}))
         for s in allsyms:
             vv = VAL_NOW[s] or {}
             b = basis_for(ch, members[s]["sub"])[0]
@@ -458,7 +488,7 @@ if CYCLE:
     os.makedirs(f"{D}/sectors", exist_ok=True)
     json.dump(res, open(f"{D}/sectors/cycle.json", "w", encoding="utf-8"), indent=1, default=str)
     for r in rows:
-        print(r["chain"], r["n"], r.get("zone"), r.get("pos"), r.get("full_history"), r.get("history_from"), r.get("margin_pos"))
+        print(r["chain"], r["n"], r.get("zone"), r.get("pct"), r.get("pos"), r.get("full_history"), r.get("history_from"), r.get("margin_pos"), (r.get("alt") or {}).get("pct"))
     raise SystemExit
 
 
