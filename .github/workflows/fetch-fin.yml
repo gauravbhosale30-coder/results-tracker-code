@@ -1,9 +1,13 @@
 name: Fetch financials (all NSE companies)
+# old=1: the pre-Apr-2022 filings only (10-year backfill), saved to fin_old/
 on:
   workflow_dispatch:
     inputs:
       codes:
         description: "NSE symbols for a test (blank = every NSE company, split in 20 parts)"
+        default: ""
+      old:
+        description: "1 = only filings before Apr 2022, into fin_old/"
         default: ""
       dump:
         description: "Print every XBRL element name of one filing per company (1 = yes)"
@@ -27,11 +31,12 @@ jobs:
           SHARD: ${{ matrix.shard }}/20
           CODES: ${{ inputs.codes }}
           DUMP: ${{ inputs.dump }}
+          OLD: ${{ inputs.old }}
           OUTNAME: ${{ inputs.codes == '' && matrix.shard || 'test' }}
       - uses: actions/upload-artifact@v4
         with:
           name: fin-${{ matrix.shard }}
-          path: data/fin/*.csv
+          path: data/fin*/*.csv
   save:
     needs: fetch
     if: always()
@@ -43,12 +48,12 @@ jobs:
           token: ${{ secrets.DATA_REPO_TOKEN }}
       - uses: actions/download-artifact@v4
         with:
-          path: fin
+          path: ${{ inputs.old == '1' && '.' || 'fin' }}
           merge-multiple: true
       - run: |
           git config user.name "tracker-bot"
           git config user.email "tracker-bot@users.noreply.github.com"
-          git add fin
+          git add fin fin_old 2>/dev/null || git add fin
           git commit -m "Financials fetch ${{ inputs.codes }}" || echo "No changes"
           git pull --rebase
           git push

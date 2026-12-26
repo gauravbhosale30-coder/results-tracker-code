@@ -90,6 +90,8 @@ def filings(sym):
     new = api("integrated-filing-results", {"index": "equities", "type": "Integrated Filing- Financials",
                                             "symbol": sym, "page": 1, "size": 60}) or []
     out = {}
+    if os.environ.get("OLD"):  # 10-year backfill: only the filings before Apr 2022, which data/fin lacks
+        old, new = [x for x in old if x.get("toDate", "")[-4:] < "2022" or x.get("toDate", "")[3:] in ("Mar-2022",)], []
     for x in old + new:
         url = x.get("xbrl") or ""
         if url.lower().endswith(".xml"):
@@ -113,6 +115,15 @@ def parse(raw, dump=False):
             if "explicitMember" not in d and "typedMember" not in d:
                 ctx[c.get("id")] = (d.get("startDate", ""), d.get("endDate", "") or d.get("instant", ""),
                                     "instant" in d)
+    # Pre-2022 NSE files (BSE taxonomy) leave their main contexts undefined: OneD = the quarter, FourD = year to date,
+    # OneI = quarter-end instant. Their dates sit in the file's own date elements.
+    dates = {local(e.tag): (e.text or "").strip()[:10] for e in root.iter()
+             if local(e.tag) in ("DateOfStartOfReportingPeriod", "DateOfEndOfReportingPeriod", "DateOfStartOfFinancialYear")}
+    q0, q1, fy0 = (dates.get(k, "") for k in ("DateOfStartOfReportingPeriod", "DateOfEndOfReportingPeriod", "DateOfStartOfFinancialYear"))
+    if q1:
+        for cid, k in (("OneD", (q0, q1, False)), ("OneI", ("", q1, True)), ("FourD", (fy0, q1, False))):
+            if cid not in ctx and (k[2] or k[0]):
+                ctx[cid] = k
     rows = {}
     for e in root.iter():
         col = WANT.get(local(e.tag))
@@ -148,8 +159,9 @@ def main():
         for (basis, start, end, inst), vals in merged.items():
             out.append(dict(symbol=sym, basis=basis, start=start, end=end, instant=int(inst), **vals))
         print(f"{k + 1}/{len(codes)} {sym}: {len(files)} filings, {len(merged)} periods", flush=True)
-    os.makedirs("data/fin", exist_ok=True)
-    path = f"data/fin/{os.environ.get('OUTNAME') or i}.csv"
+    outdir = "data/fin_old" if os.environ.get("OLD") else "data/fin"
+    os.makedirs(outdir, exist_ok=True)
+    path = f"{outdir}/{os.environ.get('OUTNAME') or i}.csv"
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["symbol", "basis", "start", "end", "instant", *COLS])
         w.writeheader()
