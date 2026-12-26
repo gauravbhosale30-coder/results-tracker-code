@@ -7,7 +7,7 @@ on:
         description: "NSE symbols for a test (blank = every NSE company, split in 20 parts)"
         default: ""
       old:
-        description: "1 = only filings before Apr 2022, into fin_old/"
+        description: "1 = only filings to Dec 2023, into fin_old/"
         default: ""
       dump:
         description: "Print every XBRL element name of one filing per company (1 = yes)"

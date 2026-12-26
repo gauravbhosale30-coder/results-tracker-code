@@ -90,8 +90,8 @@ def filings(sym):
     new = api("integrated-filing-results", {"index": "equities", "type": "Integrated Filing- Financials",
                                             "symbol": sym, "page": 1, "size": 60}) or []
     out = {}
-    if os.environ.get("OLD"):  # 10-year backfill: only the filings before Apr 2022, which data/fin lacks
-        old, new = [x for x in old if x.get("toDate", "")[-4:] < "2022" or x.get("toDate", "")[3:] in ("Mar-2022",)], []
+    if os.environ.get("OLD"):  # 10-year backfill: filings to Dec 2023 (data/fin misses many 2022 quarters)
+        old, new = [x for x in old if x.get("toDate", "")[-4:] < "2024"], []
     for x in old + new:
         url = x.get("xbrl") or ""
         if url.lower().endswith(".xml"):
