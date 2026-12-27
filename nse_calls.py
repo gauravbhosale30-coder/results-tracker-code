@@ -32,13 +32,24 @@ def read(p):
 def write(p, rows, fields):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
+        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
 
+def live(u):
+    """True if the link answers (a recording or page, not a 404)."""
+    try:
+        r = F.s.get(u, timeout=20, stream=True, allow_redirects=True)
+        r.close()
+        return r.status_code < 400
+    except requests.RequestException:
+        return False
+
+
 def pdf_links(url):
-    """Every web link written in the filing's PDF (recording links are usually inside it)."""
+    """Every web link in the filing's PDF (recording links are usually inside it). Clickable links are taken
+    as they are; a link written as text can wrap onto the next line, so the joined form is kept when it answers."""
     try:
         r = F.s.get(url, timeout=60)
     except requests.RequestException:
@@ -49,11 +60,20 @@ def pdf_links(url):
         f.write(r.content)
         f.flush()
         text = subprocess.run(["pdftotext", "-raw", f.name, "-"], capture_output=True, text=True, errors="replace").stdout
-    raw = re.findall(rb"/URI\s*\((.*?)\)", r.content)              # clickable links that the text hides
-    found = re.findall(r"https?://[^\s<>\"')\]]+", text) + [u.decode("latin-1") for u in raw]
+    clicks = [u.decode("latin-1").rstrip(".,;") for u in re.findall(rb"/URI\s*\((.*?)\)", r.content)]
+    found = list(clicks)
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        for m in re.finditer(r"https?://[^\s<>\"')\]]+", line):
+            u = m.group(0).rstrip(".,;")
+            if m.end() >= len(line.rstrip()) and i + 1 < len(lines) and lines[i + 1].strip():
+                nxt = re.match(r"[^\s<>\"')\]]+", lines[i + 1].strip())
+                if nxt and not any(c.startswith(u) for c in clicks) and live(u + nxt.group(0).rstrip(".,;")):
+                    u += nxt.group(0).rstrip(".,;")
+            if not any(c.startswith(u) for c in found if c != u):
+                found.append(u)
     out = []
     for u in found:
-        u = u.rstrip(".,;")
         if u.startswith("http") and not SKIP_HOST.search(u) and u not in out:
             out.append(u)
     return out
