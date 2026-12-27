@@ -69,7 +69,7 @@ def audio_links():
         if w[0] <= r["period"] <= w[1] and r["url"] and (r["status"] == "audio" or is_audio(r["url"])):
             links.setdefault(r["code"], []).append((r["period"], r["url"]))
     for r in read_csv("data/extra_sources.csv"):
-        if r.get("quarter", QUARTER) == QUARTER and is_audio(r.get("url", "")):
+        if r.get("quarter", QUARTER) == QUARTER and (is_audio(r.get("url", "")) or r.get("note", "").startswith("NSE recording")):
             links.setdefault(r["code"].strip(), []).append(("manual-link", r["url"].strip()))
     return links
 

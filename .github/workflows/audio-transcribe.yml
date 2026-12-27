@@ -2,18 +2,16 @@ name: Audio transcripts (no PDF)
 # For companies with no usable PDF transcript: download the call recording (Screener "REC"
 # link or an audio link in extra_sources.csv), transcribe it with Whisper on GitHub's free
 # machines, run the quarter check and the number check, and save it to the reading queue.
-# Runs after every Q2 refresh, or by hand (pick the quarter, e.g. Q4FY26). Up to 20 machines work in parallel.
+# Runs after every Q3 nightly fetch, or by hand (pick the quarter, e.g. Q4FY26). Up to 20 machines work in parallel.
 on:
   workflow_run:
-    workflows: ["Q2 refresh (list + fetch)"]
+    workflows: ["Q3 nightly (NSE + transcripts)"]
     types: [completed]
-  schedule:                  # backup in case the after-refresh trigger does not fire
-    - cron: "0 7 * * 1,4"    # Mon and Thu 12:30 IST, after the 09:00 IST refresh
   workflow_dispatch:
     inputs:
       quarter:
-        description: "Quarter (Q2FY27, Q4FY26, Q3FY26, Q2FY26 or Q1FY26)"
-        default: "Q2FY27"
+        description: "Quarter (Q3FY27, Q2FY27, Q1FY27, Q4FY26, Q3FY26, Q2FY26 or Q1FY26)"
+        default: "Q3FY27"
       codes:
         description: "Only these company codes, comma-separated (blank = every company that needs audio)"
         default: ""
@@ -30,7 +28,7 @@ on:
         description: "Whisper model"
         default: "large-v3"
 env:
-  QUARTER: ${{ inputs.quarter || 'Q2FY27' }}   # after-refresh and scheduled runs: Q2
+  QUARTER: ${{ inputs.quarter || 'Q3FY27' }}   # after the nightly fetch: Q3
   CODES: ${{ inputs.codes }}
   TEST_URL: ${{ inputs.test_url }}
   TEST_CODE: ${{ inputs.test_code }}

@@ -59,7 +59,7 @@ def basis_for(chain, sub):
 
 # ---------- filings ----------
 fin = {}
-for p in glob.glob(f"{D}/fin/*.csv") + (glob.glob(f"{D}/fin_old/*.csv") if CYCLE else []):
+for p in sorted(glob.glob(f"{D}/fin/*.csv")) + (glob.glob(f"{D}/fin_old/*.csv") if CYCLE else []):
     if p.endswith("test.csv"):
         continue
     for r in csv.DictReader(open(p, encoding="utf-8")):
@@ -193,7 +193,7 @@ def multiples(sym, price, cutoff=None, on=None):
     if sales > 0:
         out["mcap_sales"] = mcap / sales
     if b:
-        eq = (num(b.get("paid_up_capital")) or num(cap["paid_up_capital"])) + num(b["other_equity"])
+        eq = (num(b.get("paid_up_capital")) or num((cap or {}).get("paid_up_capital")) or 0) + (num(b.get("other_equity")) or 0)
         if eq > 0:
             out["pb"] = mcap / eq
         debt = sum(num(b.get(k)) or 0 for k in ("borrowings_nc", "borrowings_c")) or (num(b.get("borrowings")) or 0)

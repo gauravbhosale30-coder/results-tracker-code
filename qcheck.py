@@ -93,6 +93,23 @@ WEAK_THIS_Q3 = re.compile(r"\b(Q3|9M|third quarter|nine months|december quarter|
 # Q3 calls talk about FY27 a lot (next-year outlook), so FY27 does not count against; FY28 does.
 WEAK_PREV_Q3 = re.compile(r"\b(Q2|H1|second quarter|first half|september quarter)\b|\b(FY|F\.Y\.)\s*'?(20)?28\b|2027-28", re.I)
 
+# ---------- Q3 FY27 (Oct-Dec 2026; calls Jan-Mar 2027) ----------
+Q3FY27_RE = re.compile(r"Q\s?3\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?27\b(?!-)|3Q\s*(FY|F\.Y\.)?\s*'?(20)?27\b(?!-)|"
+                       r"9M\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?27\b(?!-)|"
+                       r"(third|3rd) quarter (and (the )?nine months )?(of |for )?(the )?(fiscal|financial year|FY)\s*'?(20)?(27|2026-27)\b|"
+                       r"(quarter|three months|nine months) (and (the )?nine months )?ended (on )?"
+                       r"(31(st)? dec(ember)?\.?,? 2026|dec(ember)?\.? 31(st)?,? 2026)|"
+                       r"(Q3|9M) (of )?(FY ?)?2026-27|Q3\s*(FY)?\s*2027\b(?!-)|Q3'27", re.I)
+# Calendar-year reporters: Oct-Dec 2026 is their Q4 CY26 / full year 2026.
+CY_Q4_26_RE = re.compile(r"Q4\s*(CY|C\.Y\.)\s*'?(20)?26\b|4Q\s*(CY|C\.Y\.)?\s*'?(20)?26\b|Q4 (of )?(CY|calendar year )(20)?26\b|"
+                         r"Q4 2026\b(?!-)|fourth quarter (of )?(20|CY ?|calendar year ?)26\b|"
+                         r"(year|twelve months) ended (on )?(31(st)? dec(ember)?\.?,? 2026|dec(ember)?\.? 31(st)?,? 2026)", re.I)
+# Q3 calls guide on Q4 FY27: only the short Q4 forms count against.
+Q4FY27_SHORT_RE = re.compile(r"Q4\s*-?\s*(of\s*)?(FY|F\.Y\.)\s*'?\s*(20)?27\b(?!-)|4Q\s*(FY|F\.Y\.)?\s*'?(20)?27\b(?!-)|"
+                             r"(quarter|three months) ended (on )?(31(st)? march,? 2027|march 31(st)?,? 2027)", re.I)
+# Q3 FY27 calls talk about FY28 (next-year outlook), so FY28 does not count against; FY29 does.
+WEAK_PREV_Q3_27 = re.compile(r"\b(Q2|H1|second quarter|first half|september quarter)\b|\b(FY|F\.Y\.)\s*'?(20)?29\b|2028-29", re.I)
+
 WEAK_THIS_Q1 = re.compile(r"\b(Q1|first quarter|june quarter)\b", re.I)
 WEAK_PREV_Q1 = re.compile(r"\b(Q4|fourth quarter|march quarter)\b", re.I)
 
@@ -189,6 +206,21 @@ CONFIGS = {
                    audio_prev=re.compile(r"\bQ4,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?26\b|"
                                          r"(quarter|year) ended (on )?(31(st)? )?march,? 2026", re.I),
                    prompt="Q1 FY27, FY27 guidance, Q4 FY26, FY26"),
+    # Q3 FY27 (Oct-Dec 2026; calls Jan-Mar 2027). Every company on the list is read (Gaurav, 27 Dec 2026:
+    # "read all calls, not the priority one"), so "Numbers only" is in the waves too.
+    # Baseline: the company's Q2 FY27 record on top of each file.
+    "Q3FY27": dict(window=("2027-01", "2027-03"), this=(Q3FY27_RE, CY_Q4_26_RE),
+                   prev=re.compile(f"(?:{Q2_RE.pattern})|(?:{Q1_RE.pattern})|(?:{Q4FY27_SHORT_RE.pattern})", re.I),
+                   weak_this=WEAK_THIS_Q3, weak_prev=WEAK_PREV_Q3_27,
+                   waves=("Wave 1", "Wave 2", "Not read", "Numbers only"), results_col="Dec 2026",
+                   label="Q3 FY27", baseline=True, base_q="Q2FY27", base_label="Q2 FY27",
+                   annual_call=False, exclude=(AGM_RE, CALL_RE), title_chars=4000,
+                   audio_this=(re.compile(r"\bQ3,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
+                                          r"\b(nine months|9 months|9M) (of )?(the )?(FY|fiscal( year)?|financial year) ?'?(20)?27\b", re.I),
+                               re.compile(r"(quarter|three months|nine months) ended (on )?(31(st)? )?december,? 2026", re.I)),
+                   audio_prev=re.compile(r"\bQ2,? ?(of )?(the )?" + FYS + r" ?[-']?(20)?27\b|"
+                                         r"(quarter|half[- ]?year|six months) ended (on )?(30(th)? )?sep(tember|t)?\.?,? 2026", re.I),
+                   prompt="Q3 FY27, 9M FY27, Q2 FY27, FY28"),
 }
 
 AUDIO_EXT = re.compile(r"\.(mp3|mp4|m4a|wav|aac|ogg|webm|wma|m3u8)(\?|$)", re.I)

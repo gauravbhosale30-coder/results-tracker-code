@@ -1,13 +1,31 @@
 name: Probe NSE history (one-off)
+# Test run of the nightly NSE call check on an old window; nothing is saved.
 on: workflow_dispatch
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install requests
-      - run: python probe_history.py
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils && pip install -q requests
+      - run: python nse_calls.py
+        env: {QUARTER: Q2FY27, END: "2026-11-07", DAYS: "2"}
+      - run: |
+          python - <<'PY'
+          import csv, collections
+          rows = list(csv.DictReader(open("data/nse_calls/Q2FY27.csv")))
+          print("filings:", collections.Counter(r["kind"] for r in rows))
+          for r in rows:
+              if r["kind"] == "recording":
+                  print(r["code"], "|", r["links"][:300])
+          print("results filed (tracked):", sum(1 for _ in open("data/nse_calls/Q2FY27_results.csv")) - 1)
+          PY
+          cd data && git diff --stat extra_sources.csv | tail -1

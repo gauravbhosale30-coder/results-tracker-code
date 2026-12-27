@@ -1,0 +1,65 @@
+name: Q3 nightly (NSE + transcripts)
+# Every night 23:00 IST, 1 Jan to 30 Apr 2027: NSE filings (results, call transcripts, recording links) for the
+# tracking list, Screener's transcript list, then the Q3 FY27 reading queue. Recordings are decoded next by
+# "Audio transcripts (no PDF)", and "Calls morning status" writes the 8:30 AM update after that.
+on:
+  schedule:
+    - cron: "30 17 * * *"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many days of NSE filings to look back"
+        default: "4"
+concurrency: data-repo-write
+env:
+  QUARTER: Q3FY27
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - id: gate
+        run: |
+          d=$(date -u +%Y%m%d)
+          if [ "${{ github.event_name }}" = "schedule" ] && { [ "$d" -lt 20261231 ] || [ "$d" -gt 20270430 ]; }; then
+            echo "go=false" >> "$GITHUB_OUTPUT"; echo "Outside the Q3 FY27 call season: nothing to do"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@v4
+      - if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+      - if: steps.gate.outputs.go == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: steps.gate.outputs.go == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils && pip install -q requests beautifulsoup4
+      - name: NSE filings (results, transcripts, recording links)
+        if: steps.gate.outputs.go == 'true'
+        run: python nse_calls.py
+        env:
+          DAYS: ${{ inputs.days || '4' }}
+      - name: Screener transcript list (tracking list only)
+        if: steps.gate.outputs.go == 'true'
+        run: python list_transcripts.py
+        env:
+          ONLY_LIST: "1"
+      - name: Fetch Q3 FY27 calls into the reading queue
+        if: steps.gate.outputs.go == 'true'
+        run: python fetch_queue.py
+      - name: Save to the private data repo
+        if: always() && steps.gate.outputs.go == 'true'
+        run: |
+          cd data
+          git config user.name "tracker-bot"
+          git config user.email "tracker-bot@users.noreply.github.com"
+          git add manifest.csv extra_sources.csv nse_calls "queue/$QUARTER"
+          git commit -m "$QUARTER nightly: NSE filings and reading queue" || echo "No changes"
+          git pull --rebase
+          git push

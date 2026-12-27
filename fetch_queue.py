@@ -1,6 +1,6 @@
 """Fetch one quarter's concall transcripts for the tracking list into a reading queue.
 
-QUARTER=Q2FY27 (default), or Q4FY26 / Q1FY26 (back-quarters). The Q1FY27 queue is final and is not touched.
+QUARTER=Q2FY27 (default), Q3FY27, or Q4FY26 / Q1FY26 (back-quarters). The Q1FY27 queue is final and is not touched.
 Add a CONFIG entry in qcheck.py to run another quarter.
 
 Reads  data/value_chain_leaders.csv  (companies to read)
@@ -46,11 +46,12 @@ HAS_BASELINE = CONFIG.get("baseline", True)   # Q4FY26 is the earliest quarter: 
 NO_CALL = {r["code"].strip() for r in csv.DictReader(open("data/no_call.csv", encoding="utf-8"))
            if r["quarter"].strip() == QUARTER} if os.path.exists("data/no_call.csv") else set()
 JOINT_CALL = {"BHARTIHEXA": "BHARTIARTL"}  # Hexacom notes come from Airtel's call
-BASELINE_MARK = "=== Q1 FY27 BASELINE"
+BASE_Q, BASE_LABEL = CONFIG.get("base_q", "Q1FY27"), CONFIG.get("base_label", "Q1 FY27")  # record put on top
+BASELINE_MARK = f"=== {BASE_LABEL} BASELINE"
 TRANSCRIPT_MARK = f"=== {CONFIG['label']} TRANSCRIPT ==="
 BASELINE_SECTIONS = ("Verdict", "Promises to track", "Scores")
 
-GOOD = {"saved", "saved_weak_match", "saved_joint", "already_done", "manual_kept", "annual_only",
+GOOD = {"saved", "saved_weak_match", "audio_transcript_arrived", "saved_joint", "already_done", "manual_kept", "annual_only",
         "saved_audio", "no_call_held"}
 AUDIO_MARK = "Source type: audio"            # header line written by transcribe_audio.py
 
@@ -93,9 +94,9 @@ def source_of(path):
 
 
 # ---------- Q1 baseline (records + Section 7 checklist) ----------
-records = {os.path.basename(p)[:-3]: p for p in glob.glob("data/records/Q1FY27/*/*/*.md")}
+records = {os.path.basename(p)[:-3]: p for p in glob.glob(f"data/records/{BASE_Q}/*/*/*.md")}
 checklist = {}
-if os.path.exists("data/q2_checklist.csv"):
+if BASE_Q == "Q1FY27" and os.path.exists("data/q2_checklist.csv"):
     for r in csv.DictReader(open("data/q2_checklist.csv", encoding="utf-8")):
         checklist.setdefault(r["code"], []).append(r)
 
@@ -103,7 +104,7 @@ if os.path.exists("data/q2_checklist.csv"):
 def baseline(code):
     if not HAS_BASELINE:
         return ""
-    lines = [f"{BASELINE_MARK} (from records/Q1FY27; mark each promise kept / partly / missed) ==="]
+    lines = [f"{BASELINE_MARK} (from records/{BASE_Q}; mark each promise kept / partly / missed) ==="]
     path = records.get(code)
     if path:
         text = open(path, encoding="utf-8").read()
@@ -112,7 +113,7 @@ def baseline(code):
             if m:
                 lines += [f"## {name}", m.group(1).strip(), ""]
     else:
-        lines += ["No Q1 record (company was 'Not read' in Q1): this Q2 record is its first baseline.", ""]
+        lines += [f"No {BASE_LABEL} record: this {CONFIG['label']} record is its first baseline.", ""]
     for r in checklist.get(code, []):
         lines += ["## Master report checklist (Section 7)",
                   f"- Q1 promise or flag: {r['q1_promise_or_flag']}",
@@ -173,7 +174,7 @@ pending = {r["code"] for r in csv.DictReader(open(MANIFEST, encoding="utf-8"))
 if os.path.exists("data/extra_sources.csv"):              # hand-found links
     for r in csv.DictReader(open("data/extra_sources.csv", encoding="utf-8")):
         if r.get("quarter", QUARTER) == QUARTER and r.get("url", "").startswith("http"):
-            if is_audio(r["url"]):
+            if is_audio(r["url"]) or r.get("note", "").startswith("NSE recording"):   # recording page from an NSE filing
                 audio_links.setdefault(r["code"].strip(), []).append(r["url"].strip())
                 continue
             cands.setdefault(r["code"].strip(), []).append(
@@ -233,6 +234,15 @@ for n, c in enumerate(companies, 1):
     elif os.path.exists(path) and (safe(code) in written or code in written or not cands.get(code)):
         status, source = "saved_audio", source_of(path)   # audio kept: record written or no PDF yet
         add_baseline_to_manual(path, code)
+        upd = os.path.join(OUT, "_transcript_update", safe(code) + ".txt")
+        if cands.get(code) and not os.path.exists(upd):   # record written from audio: keep the official
+            row, text, _, src = pick(code)                 # transcript beside it so the record gets fixed
+            if row is not None:
+                os.makedirs(os.path.dirname(upd), exist_ok=True)
+                with open(upd, "w", encoding="utf-8") as f:
+                    f.write(header(c, row["period"], row["url"], "Official transcript for a record first written from audio")
+                            + TRANSCRIPT_MARK + "\n\n" + text)
+                status, source = "audio_transcript_arrived", row["url"]
     elif code in ANNUAL_ONLY:
         status = "annual_only"
     elif code in NO_CALL:

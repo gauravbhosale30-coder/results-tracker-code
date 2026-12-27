@@ -1,0 +1,53 @@
+name: Sectors weekly refresh
+# Saturday 07:00 IST, all year: the week's new results filings (late filers included), new splits and bonuses,
+# then the 10-year sector-cycle build on prices to Friday's close. Writes public/sectors/cycle.json here
+# (numbers only, no concall scores); the site's Sectors tab is updated from it on Saturday morning.
+on:
+  schedule:
+    - cron: "30 1 * * 6"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days of results filings to pick up"
+        default: "8"
+concurrency: data-repo-write
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q requests yfinance
+      - name: New splits and bonuses
+        run: python fetch_ca.py
+      - name: This week's results filings
+        run: python week_fin.py
+        env:
+          DAYS: ${{ inputs.days || '8' }}
+      - name: Build the 10-year sector view
+        run: python build_sectors.py
+        env:
+          CYCLE: "1"
+      - run: python public_sectors.py
+      - name: Save (private data repo, then the public numbers here)
+        run: |
+          cd data
+          git config user.name "tracker-bot"; git config user.email "tracker-bot@users.noreply.github.com"
+          git add fin corp_actions.csv sectors/cycle.json
+          git commit -m "Sectors weekly $(date -u +%F)" || echo "No changes"
+          git pull --rebase && git push
+          cd ..
+          git config user.name "tracker-bot"; git config user.email "tracker-bot@users.noreply.github.com"
+          git add public/sectors/cycle.json
+          git commit -m "Sector numbers $(date -u +%F) [skip ci]" || echo "No changes"
+          git pull --rebase && git push
