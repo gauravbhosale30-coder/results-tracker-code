@@ -13,6 +13,11 @@ from bs4 import BeautifulSoup
 
 CODES = [c.strip() for c in (os.environ.get("CODES") or "").split(",") if c.strip()]
 OUT = "data/annual/screener.csv"
+if not CODES and os.environ.get("OF"):        # full run: every universe company with an NSE code, split into OF shards
+    syms = sorted({r["NSE Code"].strip() for r in csv.DictReader(open("data/universe.csv", encoding="utf-8")) if r["NSE Code"].strip()})
+    i, of = int(os.environ["SHARD"]), int(os.environ["OF"])
+    CODES = syms[i::of]
+    OUT = f"out/screener_{i}.csv"
 H = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                    "Chrome/124.0 Safari/537.36"}
 
@@ -26,10 +31,18 @@ rows = []
 for sym in CODES:
     for basis, path in (("consolidated", "consolidated/"), ("standalone", "")):
         url = f"https://www.screener.in/company/{sym}/{path}"
-        try:
-            r = requests.get(url, headers=H, timeout=40)
-        except requests.RequestException as e:
-            print(sym, basis, "failed", e)
+        r = None
+        for wait in (0, 30, 90):                # back off if Screener asks us to slow down
+            time.sleep(wait)
+            try:
+                r = requests.get(url, headers=H, timeout=40)
+            except requests.RequestException as e:
+                print(sym, basis, "failed", type(e).__name__)
+                r = None
+                continue
+            if r.status_code != 429:
+                break
+        if r is None:
             continue
         print(sym, basis, r.status_code, flush=True)
         if not r.ok:

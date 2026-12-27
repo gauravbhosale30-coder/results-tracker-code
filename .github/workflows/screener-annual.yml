@@ -1,0 +1,52 @@
+name: Screener annual history (all companies)
+on: workflow_dispatch
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data
+          sparse-checkout: universe.csv
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests beautifulsoup4
+      - run: python fetch_screener_annual.py | tail -5
+        env:
+          SHARD: ${{ matrix.shard }}
+          OF: 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screener-${{ matrix.shard }}
+          path: out/*.csv
+  save:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: gauravbhosale30-coder/results-tracker-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: annual/screener_full
+          merge-multiple: true
+      - run: |
+          git config user.name "tracker-bot"
+          git config user.email "tracker-bot@users.noreply.github.com"
+          git add annual/screener_full
+          git commit -m "Screener annual history, all companies" || echo "No changes"
+          git pull --rebase
+          git push
