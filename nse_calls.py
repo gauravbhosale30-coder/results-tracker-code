@@ -22,6 +22,7 @@ OUT = "data/nse_calls"
 LOG, RES, EXTRA = f"{OUT}/{QUARTER}.csv", f"{OUT}/{QUARTER}_results.csv", "data/extra_sources.csv"
 FIELDS = ["code", "filed", "kind", "pdf", "links", "text"]
 NSE_REC = "NSE recording"                      # extra_sources note prefix: a recording page, not a PDF
+GLUED = re.compile(r"(?<=[A-Za-z0-9/_-])(Please|Below|Kindly|You|We|This|The|For|And|Link|Click|Thanking|Thank|Regards|Yours)$")
 SKIP_HOST = re.compile(r"nseindia|bseindia|sebi\.gov|mailto:|linkedin|twitter|facebook|instagram", re.I)
 
 
@@ -74,6 +75,7 @@ def pdf_links(url):
                 found.append(u)
     out = []
     for u in found:
+        u = GLUED.sub("", u)                     # "...mp3Please" -> "...mp3": next word stuck on in the PDF
         if u.startswith("http") and not SKIP_HOST.search(u) and u not in out:
             out.append(u)
     return out
