@@ -59,7 +59,7 @@ jobs:
           cd data
           git config user.name "tracker-bot"
           git config user.email "tracker-bot@users.noreply.github.com"
-          git add manifest.csv extra_sources.csv nse_calls "queue/$QUARTER"
+          git add manifest.csv extra_sources.csv "queue/$QUARTER" $(ls -d nse_calls 2>/dev/null)
           git commit -m "$QUARTER nightly: NSE filings and reading queue" || echo "No changes"
           git pull --rebase
           git push
