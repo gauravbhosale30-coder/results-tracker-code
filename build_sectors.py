@@ -15,7 +15,7 @@ US: the 11 S&P 500 sector ETFs against SPY (trend only), if yfinance is installe
 
 Run from the folder holding data/: python build_sectors.py  ->  data/sectors/<date>.json and data/sectors/latest.json
 """
-import csv, glob, json, os, statistics as st
+import csv, glob, json, os, re, statistics as st
 from datetime import date, timedelta
 
 D = "data"
@@ -112,10 +112,37 @@ def prep(sym):
         q = {k: r for k, r in q.items() if k not in bad}
     bs = sorted((r for r in rs if r["instant"] == "1" and num(r.get("other_equity")) is not None), key=lambda r: r["end"])
     cap = sorted((r for r in rs if num(r.get("paid_up_capital")) and num(r.get("face_value"))), key=lambda r: r["end"])
-    return dict(q=[q[k] for k in sorted(q)], bs=bs, cap=cap)
+    return dict(q=[q[k] for k in sorted(q)], bs=bs, cap=cap, basis=b)
 
 
 F = {s: prep(s) for s in {k[0] for k in fin}}
+
+# Screener's annual tables (Rs crore), CYCLE only: P&L for years before the filings' quarters, balance sheets for all years
+ANN = {}                                       # (symbol, basis) -> {year-end date: dict}
+MON = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+AMAP = {"Sales": "sales", "Revenue": "sales", "Operating Profit": "ebitda", "Financing Profit": "ebitda",
+        "Other Income": "other_income", "Interest": "interest", "Depreciation": "depreciation", "Net Profit": "pat",
+        "Equity Capital": "eqcap", "Reserves": "reserves", "Borrowings": "debt", "Borrowing": "debt"}
+if CYCLE:
+    import calendar
+    for p in glob.glob(f"{D}/annual/screener_full/*.csv"):
+        for r in csv.DictReader(open(p, encoding="utf-8")):
+            k, m = AMAP.get(r["row"]), re.fullmatch(r"([A-Z][a-z]{2}) (\d{4})", r["period"])
+            if r["table"] not in ("profit-loss", "balance-sheet") or not k or not m or r["symbol"] not in members:
+                continue
+            y, mo = int(m[2]), MON[m[1]]
+            end = f"{y}-{mo:02d}-{calendar.monthrange(y, mo)[1]:02d}"
+            ANN.setdefault((r["symbol"], r["basis"]), {}).setdefault(end, {})[k] = float(r["value"]) * 1e7
+
+
+def ann(sym, cutoff):
+    """Latest Screener year that ended at least 60 days before `cutoff`'s month-end, on the company's main basis."""
+    b = (F.get(sym) or {}).get("basis") or "consolidated"
+    a = ANN.get((sym, b)) or ANN.get((sym, "consolidated" if b == "standalone" else "standalone")) or {}
+    ends = [e for e in a if e <= cutoff]
+    if not ends or (date.fromisoformat(cutoff) - date.fromisoformat(max(ends))).days > 400:
+        return None                            # no year, or the latest is too old to stand for "now"
+    return a[max(ends)]
 
 CA = {}                                        # symbol -> [(ex_date, factor)]: splits/bonuses since each filing
 if CYCLE and os.path.exists(f"{D}/corp_actions.csv"):
@@ -131,18 +158,35 @@ def multiples(sym, price, cutoff=None, on=None):
     ok = lambda r: cutoff is None or r["end"] <= cutoff
     q4 = [r for r in f["q"] if ok(r)][-4:]
     cap = next((r for r in reversed(f["cap"]) if ok(r)), None)
-    if len(q4) < 4 or not cap or (date.fromisoformat(q4[-1]["end"]) - date.fromisoformat(q4[0]["end"])).days > 300:
+    full = len(q4) == 4 and (date.fromisoformat(q4[-1]["end"]) - date.fromisoformat(q4[0]["end"])).days <= 300
+    a = ann(sym, (date.fromisoformat(cutoff) - timedelta(days=10)).isoformat()) if CYCLE and cutoff else None
+    if not full and not (a and "sales" in a):
         return None
-    mcap = price * num(cap["paid_up_capital"]) / num(cap["face_value"])
-    for ex, fac in CA.get(sym, []):            # share count moved after that quarter end, price already did
-        if cap["end"] < ex <= (on or "9999"):
-            mcap *= fac
-    g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
-    pat = sum(num(r.get("pat_owners")) or num(r.get("pat")) or 0 for r in q4)
-    pat -= 0.75 * g("exceptional")            # one-off gains/losses out of P/E (taxed at ~25%)
-    ebitda = g("pbt") + g("interest") + g("depreciation") - g("other_income") - g("exceptional")
-    sales = g("sales")
+    if not cap and CYCLE and f["cap"]:         # before the first filing: its share count, undone for later splits/bonuses
+        cap0 = f["cap"][0]
+        mcap = price * num(cap0["paid_up_capital"]) / num(cap0["face_value"])
+        for ex, fac in CA.get(sym, []):
+            if (on or "") < ex <= cap0["end"]:
+                mcap /= fac
+    elif cap:
+        mcap = price * num(cap["paid_up_capital"]) / num(cap["face_value"])
+        for ex, fac in CA.get(sym, []):        # share count moved after that quarter end, price already did
+            if cap["end"] < ex <= (on or "9999"):
+                mcap *= fac
+    else:
+        return None
+    if full:
+        g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
+        pat = sum(num(r.get("pat_owners")) or num(r.get("pat")) or 0 for r in q4)
+        pat -= 0.75 * g("exceptional")        # one-off gains/losses out of P/E (taxed at ~25%)
+        ebitda = g("pbt") + g("interest") + g("depreciation") - g("other_income") - g("exceptional")
+        sales = g("sales")
+    else:                                      # Screener's latest full year (CYCLE, before the quarters start)
+        g = lambda k: a.get(k) or 0
+        pat, ebitda, sales = g("pat"), g("ebitda"), g("sales")
     b = next((r for r in reversed(f["bs"]) if ok(r)), None)
+    if CYCLE and a and "eqcap" in a:           # one balance-sheet source across the years: Screener's
+        b = dict(paid_up_capital=a["eqcap"], other_equity=a.get("reserves") or 0, borrowings=a.get("debt") or 0)
     out = dict(mcap_cr=mcap / 1e7)
     if pat > 0:
         out["pe"] = mcap / pat
@@ -153,7 +197,7 @@ def multiples(sym, price, cutoff=None, on=None):
         if eq > 0:
             out["pb"] = mcap / eq
         debt = sum(num(b.get(k)) or 0 for k in ("borrowings_nc", "borrowings_c")) or (num(b.get("borrowings")) or 0)
-        cash = (num(b.get("cash")) or 0) + (num(b.get("bank_balances")) or 0)
+        cash = 0 if CYCLE else (num(b.get("cash")) or 0) + (num(b.get("bank_balances")) or 0)   # Screener has no cash line
         lender = sales and g("interest") / sales > 0.3
         if ebitda > 0 and not lender:
             out["ev_ebitda"] = (mcap + debt - cash) / ebitda
@@ -396,6 +440,10 @@ def ttm(sym, qe):
     f = F.get(sym)
     q4 = [r for r in f["q"] if r["end"] <= qe][-4:] if f else []
     if len(q4) < 4 or q4[-1]["end"] != qe or (date.fromisoformat(qe) - date.fromisoformat(q4[0]["end"])).days > 300:
+        a = (ANN.get((sym, f["basis"])) or {}).get(qe) if f else None   # a Screener year ending here
+        if a and a.get("sales"):
+            return dict(sales=a["sales"], ti=a["sales"] + (a.get("other_income") or 0), pat=a.get("pat") or 0,
+                        ebitda=a.get("ebitda") or 0)
         return None
     g = lambda k: sum(num(r.get(k)) or 0 for r in q4)
     return dict(sales=g("sales"), ti=g("total_income") or g("sales") + g("other_income"),
@@ -462,7 +510,8 @@ def cycle(syms, chain, sub=None, force=None):
 
 
 if CYCLE:
-    QE = sorted({r["end"] for f in F.values() for r in f["q"] if r["end"][5:] in ("03-31", "06-30", "09-30", "12-31")})
+    QE = sorted({r["end"] for f in F.values() for r in f["q"] if r["end"][5:] in ("03-31", "06-30", "09-30", "12-31")}
+                | {e for a in ANN.values() for e in a if e[5:] in ("03-31", "06-30", "09-30", "12-31")})
     TT = {qe: {s: ttm(s, qe) for s in members} for qe in QE}
     NQ = {}                                    # companies with trailing figures at the latest full quarter
     lastq = max((qe for qe in QE if sum(1 for t in TT[qe].values() if t) >= 0.5 * len(members)), default=QE[-1])
