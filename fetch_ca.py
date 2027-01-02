@@ -39,7 +39,7 @@ for y in range(2016, date.today().year + 1):
                 n += 1
         print(y, a, len(j), "actions,", n, "share-count changes")
 os.makedirs("data", exist_ok=True)
-rows = sorted({(r["symbol"], r["ex_date"], r["subject"].lower()): r for r in rows}.values()   # a split and a bonus can share an ex-date, key=lambda r: (r["symbol"], r["ex_date"]))
+rows = sorted({(r["symbol"], r["ex_date"], r["subject"].lower()): r for r in rows}.values(), key=lambda r: (r["symbol"], r["ex_date"]))  # split + bonus can share an ex-date
 with open("data/corp_actions.csv", "w", newline="") as fh:
     w = csv.DictWriter(fh, fieldnames=["symbol", "ex_date", "factor", "subject"])
     w.writeheader(); w.writerows(rows)
