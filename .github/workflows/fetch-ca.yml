@@ -20,7 +20,7 @@ jobs:
           cd data
           git config user.name "tracker-bot"
           git config user.email "tracker-bot@users.noreply.github.com"
-          git add corp_actions.csv
+          git add corp_actions.csv corp_events.csv
           git commit -m "Corporate actions $(date -u +%F)" || echo "No changes"
           git pull --rebase
           git push

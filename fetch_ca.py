@@ -12,6 +12,8 @@ from fetch_fin import api
 
 def factor(subj):
     t = subj.lower()
+    if "ncrps" in t or "preference" in t:        # bonus preference shares: equity share count unchanged
+        return None
     if "bonus" in t and (m := re.search(r"(\d+)\s*:\s*(\d+)", t)):
         return (int(m[1]) + int(m[2])) / int(m[2])
     if ("split" in t or "sub-division" in t or "consolidation" in t) and \
@@ -20,12 +22,16 @@ def factor(subj):
     return None
 
 
-rows = []
+EVENT = re.compile(r"demerg|amalgam|arrangement|merger|spin|capital reduction|reduction of capital", re.I)
+rows, events = [], []
 for y in range(2016, date.today().year + 1):
     for a, b in (("01-01", "30-06"), ("01-07", "31-12")):
         j = api("corporates-corporateActions", {"index": "equities", "from_date": f"{a}-{y}", "to_date": f"{b}-{y}"}) or []
         n = 0
         for x in j:
+            if EVENT.search(x.get("subject", "")) and x.get("exDate", "-") != "-":   # history breaks, for build_sectors
+                events.append(dict(symbol=x["symbol"], ex_date=datetime.strptime(x["exDate"], "%d-%b-%Y").date().isoformat(),
+                                   subject=x["subject"].strip()))
             f = factor(x.get("subject", ""))
             if f and f != 1 and x.get("exDate", "-") != "-":
                 rows.append(dict(symbol=x["symbol"], ex_date=datetime.strptime(x["exDate"], "%d-%b-%Y").date().isoformat(),
@@ -38,3 +44,8 @@ with open("data/corp_actions.csv", "w", newline="") as fh:
     w = csv.DictWriter(fh, fieldnames=["symbol", "ex_date", "factor", "subject"])
     w.writeheader(); w.writerows(rows)
 print(len(rows), "rows saved")
+events = sorted({(r["symbol"], r["ex_date"], r["subject"]): r for r in events}.values(), key=lambda r: (r["symbol"], r["ex_date"]))
+with open("data/corp_events.csv", "w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["symbol", "ex_date", "subject"])
+    w.writeheader(); w.writerows(events)
+print(len(events), "demerger/merger/arrangement events saved")
